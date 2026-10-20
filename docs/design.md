@@ -10,7 +10,7 @@ X でいいねしたツイートを、本文、メタデータ、画像、動画
 - 投稿者による削除、アカウントの凍結や消滅で見られなくなったツイートは、保存済みの内容を残す。
 - 検索は、文章による意味検索、全文検索、指定したツイートに似たツイートの検索に対応する。
 - 埋め込みモデルはローカルで動かし、いいねの本文を外部のサービスに送らない。
-- 操作は CLI から作り、その上に Web UI を作る。Web UI は ponytail スキルを使って作る。
+- 操作は CLI から作り、その上に Web UI を作る。Web UI は ponytail スキルを使って作り、最初は検索と似たツイートの検索に必要な機能だけを持たせる。
 
 ## 処理の流れ
 
@@ -22,7 +22,7 @@ gallery-dl（nixpkgs の 1.32.1）の `https://x.com/<user>/likes` を使う。�
 
 ツイートの JSON は、`--write-metadata` ではなく、`event` を `post` にした `metadata` ポストプロセッサで、ツイートごとに `{tweet_id}.json` として書き出す。あわせて `extractor.twitter.text-tweets` を `true` にする。`--write-metadata` はメディアのファイルごとに書き出すので、本文だけのツイートの JSON が残らない。2026-10-20 に先頭 125 件で試したところ、71 件が本文だけのツイートだった。
 
-gallery-dl のメタデータには、いいねした日時が入らない。ツイートの投稿日時（`date`）とは別物なので、いいねの順序は取得した順で記録する。
+gallery-dl のメタデータには、いいねした日時が入らない（`date` はツイートの投稿日時）。いいねの順序は要件で使わないので記録しない。
 
 Likes タイムラインは全件を返さない。旧 API の `favorites/list` は直近 4,000 件しか返さなかった（[Micah Lee, 2019](https://micahflee.com/with-semiphemeral-you-can-delete-your-old-twitter-likes-but-its-noisy/)）。現在の Web 版のいいねタブも 3,200 件前後で止まるという報告がある（未検証）。そのため初回だけ、公式のデータアーカイブの `like.js` から全期間のいいねの ID を取り出し、`https://x.com/i/status/<id>` の形で gallery-dl の `-i` に渡して取得する。
 
@@ -47,7 +47,7 @@ gallery-dl のメタデータには `favorited` が入らない（mikf/gallery-d
 
 ## 保存
 
-DB は nixos-desktop の Postgres に置き、pgvector（nixpkgs の 0.8.2）と PGroonga（nixpkgs の 4.0.5）を入れる。ツイートごとに状態（`active`、`unliked`、`gone`）、`gone` の理由と確認日時、gallery-dl のメタデータの JSON を持つ。
+DB は nixos-desktop の Postgres に置き、pgvector（nixpkgs の 0.8.2）と PGroonga（nixpkgs の 4.0.5）を入れる。ツイートごとに状態（`active`、`unliked`、`gone`）、取り込み処理が初めてそのいいねを見た日時（`first_seen_at`）、`gone` の理由と確認日時、gallery-dl のメタデータの JSON を持つ。
 
 メディアは SATA のデータディスクに専用の btrfs subvol を作って置く。`@mimikopi` と同じく `nofail` でマウントし、マウントされていないときは取得を止めて、ルートのファイルシステムに書き込まない。保存先のパスは設定から渡す。
 
