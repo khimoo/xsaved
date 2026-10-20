@@ -1,0 +1,28 @@
+[project]
+name = "x-likes-embed-spike"
+version = "0"
+requires-python = "==3.11.*"
+dependencies = [
+    "sentence-transformers==6.1.0",
+    "transformers==5.20.2",
+    # mimikopi と同じ版にそろえ、uv のキャッシュからハードリンクで共有させる。
+    "torch==2.9.1+rocm6.4",
+    "torchvision==0.24.1+rocm6.4",
+    # torch の ROCm 版が依存する。PyPI に無く、uv の sources は直接の依存にしか当たらないので、ここに書く。
+    "pytorch-triton-rocm==3.5.1",
+    "pillow",
+]
+
+[tool.uv]
+package = false
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+
+[tool.uv.sources]
+torch = { index = "pytorch-rocm" }
+torchvision = { index = "pytorch-rocm" }
+pytorch-triton-rocm = { index = "pytorch-rocm" }
+
+[[tool.uv.index]]
+name = "pytorch-rocm"
+url = "https://download.pytorch.org/whl/rocm6.4"
+explicit = true
