@@ -1,0 +1,17 @@
+[project]
+name = "x-likes-ocr-spike"
+version = "0"
+requires-python = "==3.11.*"
+dependencies = [
+    "paddleocr==3.7.0",
+    "paddlepaddle==3.3.1",
+    # GUI 用の版は libGL を要求し、FHS 環境に無いので失敗する。同じ cv2 を持つ headless 版に差し替える。
+    "opencv-contrib-python-headless",
+    "rapidocr==3.10.0",
+    "onnxruntime",
+]
+
+[tool.uv]
+package = false
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+override-dependencies = ["opencv-contrib-python; sys_platform == 'never'"]
