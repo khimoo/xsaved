@@ -2,7 +2,23 @@
 name = "xlikes"
 version = "0"
 requires-python = ">=3.11"
-dependencies = ["psycopg>=3.2"]
+dependencies = ["psycopg[binary]>=3.2"]
+
+[project.optional-dependencies]
+# 埋め込みと OCR。ROCm 版の torch を使うので、uv で FHS 環境の中に入れる。版は spike/ で測ったものにそろえる。
+ml = [
+    "sentence-transformers==6.1.0",
+    "transformers==5.20.2",
+    "torch==2.9.1+rocm6.4",
+    "torchvision==0.24.1+rocm6.4",
+    # torch の ROCm 版が依存する。PyPI に無く、uv の sources は直接の依存にしか当たらないので、ここに書く。
+    "pytorch-triton-rocm==3.5.1",
+    "pillow",
+    "rapidocr==3.10.0",
+    "onnxruntime",
+    # GUI 用の opencv-python は libGL を要求し、FHS 環境に無いので失敗する。同じ cv2 を持つ headless 版に差し替える。
+    "opencv-python-headless",
+]
 
 [project.scripts]
 xlikes = "xlikes.cli:main"
@@ -20,3 +36,17 @@ xlikes = ["sql/*.sql"]
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
+
+[tool.uv]
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+override-dependencies = ["opencv-python; sys_platform == 'never'"]
+
+[tool.uv.sources]
+torch = { index = "pytorch-rocm" }
+torchvision = { index = "pytorch-rocm" }
+pytorch-triton-rocm = { index = "pytorch-rocm" }
+
+[[tool.uv.index]]
+name = "pytorch-rocm"
+url = "https://download.pytorch.org/whl/rocm6.4"
+explicit = true

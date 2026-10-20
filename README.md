@@ -21,6 +21,17 @@ python -m xlikes fetch likejs <path>   公式アーカイブの like.js にあ�
 python -m xlikes ingest                gallery-dl が書き出したメタデータとメディアを DB に登録する
 python -m xlikes delete <ID>...        いいねしたツイートを、引用元、メディア、メタデータごと削除する
 python -m xlikes status                処理が終わっていない件数と、最後の実行の結果を出す
+python -m xlikes ocr                   まだ読んでいない画像の文字を読む（CPU）
+python -m xlikes embed text            本文の埋め込みを、ないものと入力が変わったものについて計算する（GPU）
+python -m xlikes embed images          画像の埋め込みを同じように計算する（GPU）
+python -m xlikes search <文章>          いいねしたツイートを検索する。--mode で rrf（既定）、ruri、qwen3vl-text、qwen3vl-image、fulltext を選ぶ
+python -m xlikes similar <ID>          保存したツイートに似た、いいねしたツイートを探す
+```
+
+`ocr`、`embed`、`search` は、`ml` の追加の依存（ROCm 版の torch、sentence-transformers、RapidOCR）を使う。uv が取得する Python と wheel を動かすため、FHS 環境の中で実行する。
+
+```
+uv run --extra ml python -m xlikes search "鶏肉の焼き方"
 ```
 
 ## テスト

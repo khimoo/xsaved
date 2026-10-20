@@ -1,0 +1,133 @@
+from xlikes.embed import RURI_DOCUMENT_PREFIX, embed_images, embed_tweets, length_aware, tweet_inputs
+from xlikes.ingest import ingest
+from xlikes.ocr import run_ocr
+from xlikes.search import rrf, search, similar
+
+L, M, N, Q = (1_900_000_000_000_000_060 + i for i in range(4))
+
+
+def axis(index, size):
+    """index 番目の軸の方向を向いた単位ベクトル。コサイン距離が 0 か 1 になるので順位を作りやすい。"""
+    vector = [0.0] * size
+    vector[index] = 1.0
+    return vector
+
+
+def near(index, size, weight=0.9):
+    vector = [0.1] * size
+    vector[index] = weight
+    return vector
+
+
+def setup_tweets(conn, data_dir, write_meta, write_media):
+    write_meta("likes", L, content="猫の写真", count=1)
+    write_meta("likes", M, content="これ便利")
+    write_meta("likes", Q, quote_id=M, content="便利な道具", count=1)
+    write_meta("likes", N, content="まったく関係ない話")
+    write_media(L, 1, b"cat")
+    write_media(Q, 1, b"tool")
+    ingest(conn, data_dir)
+
+
+def embed_all(conn, data_dir):
+    ruri, qwen = tweet_inputs(conn)
+    order = {L: 0, M: 1, N: 2}
+    # 入力の順は決まっていないので、入力の文字列からツイートを引いて軸を決める。
+    ruri_vectors = {text: axis(order[t], 768) for t, text in ruri.items()}
+    qwen_vectors = {text: axis(order[t], 2048) for t, text in qwen.items()}
+    embed_tweets(conn, "tweet_ruri", "ruri", ruri, lambda texts: [ruri_vectors[t] for t in texts])
+    embed_tweets(conn, "tweet_qwen", "qwen", qwen, lambda texts: [qwen_vectors[t] for t in texts])
+    images = {"cat": axis(10, 2048), "tool": axis(11, 2048)}
+    embed_images(conn, data_dir, "qwen", lambda paths: [images[p.read_bytes().decode()] for p in paths])
+
+
+def test_ocr_reads_each_image_once_and_updates_search_text(conn, data_dir, write_meta, write_media):
+    setup_tweets(conn, data_dir, write_meta, write_media)
+    read = []
+
+    def reader(path):
+        read.append(path.name)
+        return f"OCR:{path.read_bytes().decode()}"
+
+    assert run_ocr(conn, data_dir, reader, engine="fake") == 2
+    assert run_ocr(conn, data_dir, reader, engine="fake") == 0
+    assert sorted(read) == [f"{L}_1.jpg", f"{Q}_1.jpg"]
+    texts = dict(conn.execute("SELECT id, search_text FROM tweets").fetchall())
+    assert texts[M] == "これ便利\n便利な道具\nOCR:tool"
+
+
+def test_embeddings_are_recomputed_only_when_input_changes(conn, data_dir, write_meta, write_media):
+    setup_tweets(conn, data_dir, write_meta, write_media)
+    encoded = []
+
+    def encode(texts):
+        encoded.extend(texts)
+        return [axis(0, 768) for _ in texts]
+
+    ruri, _ = tweet_inputs(conn)
+    assert embed_tweets(conn, "tweet_ruri", "ruri", ruri, encode) == 3
+    assert embed_tweets(conn, "tweet_ruri", "ruri", ruri, encode) == 0
+    assert all(text.startswith(RURI_DOCUMENT_PREFIX) for text in encoded)
+
+    run_ocr(conn, data_dir, lambda path: "読めた文字", engine="fake")
+    ruri, qwen = tweet_inputs(conn)
+    assert embed_tweets(conn, "tweet_ruri", "ruri", ruri, encode) == 2
+    # Qwen の本文の入力には OCR の文字を入れない。
+    assert "読めた文字" not in qwen[M]
+
+
+def test_same_image_is_embedded_once(conn, data_dir, write_meta, write_media):
+    write_meta("likes", L, content="a", count=1)
+    write_meta("likes", M, content="b", count=1)
+    write_media(L, 1, b"same")
+    write_media(M, 1, b"same")
+    ingest(conn, data_dir)
+    calls = []
+    assert embed_images(conn, data_dir, "qwen", lambda paths: calls.append(paths) or [axis(0, 2048)]) == 1
+    assert len(calls) == 1
+
+
+def test_rrf_orders_by_summed_reciprocal_rank():
+    assert rrf([[1, 2], [2, 3]]) == [2, 1, 3]
+
+
+def test_search_modes(conn, data_dir, write_meta, write_media):
+    setup_tweets(conn, data_dir, write_meta, write_media)
+    run_ocr(conn, data_dir, lambda path: "スクリーンショットの文字" if b"tool" in path.read_bytes() else "", engine="fake")
+    embed_all(conn, data_dir)
+
+    def ruri_query(text):
+        return near(1, 768)
+
+    def qwen_query(text):
+        return near(11, 2048)
+
+    # 引用元 Q の画像が当たると、Q を引用している M の順位になる。
+    assert search(conn, "道具", "qwen3vl-image", ruri_query, qwen_query)[0] == M
+    assert search(conn, "q", "ruri", ruri_query, qwen_query)[0] == M
+    assert search(conn, "スクリーンショット", "fulltext", ruri_query, qwen_query) == [M]
+    assert search(conn, "スクリーンショット", "rrf", ruri_query, qwen_query)[0] == M
+    # 検索結果に出すのは、いいねしたツイートだけ。
+    assert Q not in search(conn, "便利", "rrf", ruri_query, qwen_query)
+
+
+def test_similar_excludes_source(conn, data_dir, write_meta, write_media):
+    setup_tweets(conn, data_dir, write_meta, write_media)
+    embed_all(conn, data_dir)
+    assert L not in similar(conn, L, "rrf")
+    assert set(similar(conn, L, "ruri")) == {M, N}
+
+
+def test_length_aware_batches_long_inputs_alone():
+    calls = []
+
+    class Model:
+        def encode(self, texts, batch_size):
+            calls.append((len(texts), batch_size))
+            return [[float(len(t))] for t in texts]
+
+    encode = length_aware(Model(), ((3, 32), (10, 4)))
+    vectors = encode(["a", "abcdef", "x" * 50, "bb"])
+    # 入力の順に結果が並び、区分ごとにまとめる件数が変わる。
+    assert vectors == [[1.0], [6.0], [50.0], [2.0]]
+    assert sorted(calls) == [(1, 1), (1, 4), (2, 32)]

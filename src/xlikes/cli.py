@@ -7,6 +7,7 @@ from . import db
 from .delete import DeleteError, delete
 from .fetch import fetch_likejs, fetch_likes, fetch_quotes
 from .ingest import ingest
+from .search import SEARCH_MODES, SIMILAR_MODES, describe, search, similar
 from .status import status_lines
 
 
@@ -41,6 +42,25 @@ def sync(conn, data_dir: Path) -> int:
     return 0 if fetched and ok else 1
 
 
+def query_encoders():
+    """検索のクエリを埋め込む関数を返す。モデルは最初に使うときに読み込む。"""
+    from .embed import RURI, load_model, load_qwen
+
+    models = {}
+
+    def ruri(text):
+        if "ruri" not in models:
+            models["ruri"] = load_model(RURI)
+        return models["ruri"].encode([text])[0]
+
+    def qwen(text):
+        if "qwen" not in models:
+            models["qwen"] = load_qwen()
+        return models["qwen"].encode([text])[0]
+
+    return ruri, qwen
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="xlikes")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -56,6 +76,18 @@ def main(argv: list[str] | None = None) -> int:
     delete_parser = commands.add_parser("delete", help="delete liked tweets from the database and disk")
     delete_parser.add_argument("tweet_ids", nargs="+", type=int)
     commands.add_parser("status", help="show counts of unfinished work and the last runs")
+    ocr_parser = commands.add_parser("ocr", help="read text in images that have not been read yet")
+    ocr_parser.add_argument("--limit", type=int)
+    embed_parser = commands.add_parser("embed", help="compute embeddings that are missing or outdated")
+    embed_parser.add_argument("target", choices=("text", "images"))
+    search_parser = commands.add_parser("search", help="search liked tweets with a sentence")
+    search_parser.add_argument("query")
+    search_parser.add_argument("--mode", choices=SEARCH_MODES, default="rrf")
+    search_parser.add_argument("--limit", type=int, default=20)
+    similar_parser = commands.add_parser("similar", help="find liked tweets similar to a saved tweet")
+    similar_parser.add_argument("tweet_id", type=int)
+    similar_parser.add_argument("--mode", choices=SIMILAR_MODES, default="rrf")
+    similar_parser.add_argument("--limit", type=int, default=20)
     args = parser.parse_args(argv)
 
     with db.connect() as conn:
@@ -64,6 +96,14 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "status":
             print("\n".join(status_lines(conn)))
+            return 0
+        if args.command == "search":
+            found = search(conn, args.query, args.mode, *query_encoders())[:args.limit]
+            print("\n".join(describe(conn, found)))
+            return 0
+        if args.command == "similar":
+            found = similar(conn, args.tweet_id, args.mode)[:args.limit]
+            print("\n".join(describe(conn, found)))
             return 0
         data_dir = Path(env("XLIKES_DATA_DIR"))
         if args.command == "fetch":
@@ -79,6 +119,20 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if run_ingest(conn, data_dir) else 1
         if args.command == "sync":
             return sync(conn, data_dir)
+        if args.command == "ocr":
+            from .ocr import rapidocr_reader, run_ocr
+
+            print(f"read {run_ocr(conn, data_dir, rapidocr_reader(), limit=args.limit)} images")
+            return 0
+        if args.command == "embed":
+            from .embed import run_embed_images, run_embed_text
+
+            if args.target == "text":
+                ruri_done, qwen_done = run_embed_text(conn)
+                print(f"embedded {ruri_done} tweets with ruri, {qwen_done} with qwen")
+            else:
+                print(f"embedded {run_embed_images(conn, data_dir)} images")
+            return 0
         for tweet_id in args.tweet_ids:
             try:
                 deleted = delete(conn, data_dir, tweet_id)

@@ -155,16 +155,26 @@ def sync_media(conn: psycopg.Connection, data_dir: Path) -> None:
     )
 
 
-def refresh_search_text(conn: psycopg.Connection, tweet_ids=None) -> None:
+def load_chains(conn: psycopg.Connection) -> tuple[dict[int, str], dict[int, list[int]]]:
+    """全ツイートの本文と、いいねしたツイートごとの引用の連鎖（自身を先頭に、近い順）を返す。"""
     contents = {}
-    liked = set()
-    for tweet_id, is_liked, content in conn.execute(
-        "SELECT id, liked, metadata->>'content' FROM tweets"
-    ):
+    liked = []
+    for tweet_id, is_liked, content in conn.execute("SELECT id, liked, metadata->>'content' FROM tweets"):
         contents[tweet_id] = content or ""
         if is_liked:
-            liked.add(tweet_id)
+            liked.append(tweet_id)
     quotes = dict(conn.execute("SELECT quoting_id, quoted_id FROM quotes").fetchall())
+    chains = {}
+    for tweet_id in liked:
+        chain = [tweet_id]
+        while chain[-1] in quotes and quotes[chain[-1]] not in chain and quotes[chain[-1]] in contents:
+            chain.append(quotes[chain[-1]])
+        chains[tweet_id] = chain
+    return contents, chains
+
+
+def refresh_search_text(conn: psycopg.Connection, tweet_ids=None) -> None:
+    contents, chains = load_chains(conn)
     ocr: dict[int, list[str]] = {}
     for tweet_id, text in conn.execute(
         "SELECT m.tweet_id, i.ocr_text FROM media m JOIN images i USING (sha256)"
@@ -176,10 +186,8 @@ def refresh_search_text(conn: psycopg.Connection, tweet_ids=None) -> None:
     updates = []
     for tweet_id in targets:
         text = ""
-        if tweet_id in liked:
-            chain = [tweet_id]
-            while chain[-1] in quotes and quotes[chain[-1]] not in chain and quotes[chain[-1]] in contents:
-                chain.append(quotes[chain[-1]])
+        if tweet_id in chains:
+            chain = chains[tweet_id]
             parts = [contents[t] for t in chain if contents[t]]
             parts += [ocr_text for t in chain for ocr_text in ocr.get(t, [])]
             text = "\n".join(parts)
