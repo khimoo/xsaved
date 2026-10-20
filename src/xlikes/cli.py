@@ -5,22 +5,54 @@ from pathlib import Path
 
 from . import db
 from .delete import DeleteError, delete
+from .fetch import fetch_likejs, fetch_likes, fetch_quotes
 from .ingest import ingest
 from .status import status_lines
 
 
-def data_dir() -> Path:
-    value = os.environ.get("XLIKES_DATA_DIR")
+def env(name: str) -> str:
+    value = os.environ.get(name)
     if not value:
-        raise SystemExit("XLIKES_DATA_DIR is not set")
-    return Path(value)
+        raise SystemExit(f"{name} is not set")
+    return value
+
+
+def run_ingest(conn, data_dir: Path) -> bool:
+    try:
+        ingest(conn, data_dir)
+    except Exception as e:
+        print(f"ingest failed: {e}", file=sys.stderr)
+        return False
+    return True
+
+
+def report_quotes(missing: list[int]) -> None:
+    if missing:
+        print(f"quoted tweets not available: {' '.join(map(str, missing))}", file=sys.stderr)
+
+
+def sync(conn, data_dir: Path) -> int:
+    # 取得した分は失敗しても登録してから終わる。引用元の取得は、いいね欄から登録された引用の関係を使う。
+    fetched = fetch_likes(conn, data_dir, env("XLIKES_X_USER")) == 0
+    ok = run_ingest(conn, data_dir)
+    if ok:
+        report_quotes(fetch_quotes(conn, data_dir))
+        ok = run_ingest(conn, data_dir)
+    return 0 if fetched and ok else 1
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="xlikes")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("migrate", help="apply pending schema migrations")
+    fetch_parser = commands.add_parser("fetch", help="download tweets with gallery-dl")
+    targets = fetch_parser.add_subparsers(dest="target", required=True)
+    targets.add_parser("likes", help="newest likes until already downloaded files continue")
+    targets.add_parser("quotes", help="quoted tweets whose own quotes have not been followed yet")
+    likejs_parser = targets.add_parser("likejs", help="liked tweets listed in like.js of the X archive")
+    likejs_parser.add_argument("paths", nargs="+", type=Path)
     commands.add_parser("ingest", help="register gallery-dl metadata and media in the database")
+    commands.add_parser("sync", help="fetch likes, ingest, fetch quotes and ingest again")
     delete_parser = commands.add_parser("delete", help="delete liked tweets from the database and disk")
     delete_parser.add_argument("tweet_ids", nargs="+", type=int)
     commands.add_parser("status", help="show counts of unfinished work and the last runs")
@@ -29,21 +61,29 @@ def main(argv: list[str] | None = None) -> int:
     with db.connect() as conn:
         if args.command == "migrate":
             db.migrate(conn)
-        elif args.command == "ingest":
-            try:
-                ingest(conn, data_dir())
-            except Exception as e:
-                print(f"ingest failed: {e}", file=sys.stderr)
-                return 1
-        elif args.command == "delete":
-            directory = data_dir()
-            for tweet_id in args.tweet_ids:
-                try:
-                    deleted = delete(conn, directory, tweet_id)
-                except DeleteError as e:
-                    print(e, file=sys.stderr)
-                    return 1
-                print(f"deleted {' '.join(map(str, deleted))}")
-        elif args.command == "status":
+            return 0
+        if args.command == "status":
             print("\n".join(status_lines(conn)))
+            return 0
+        data_dir = Path(env("XLIKES_DATA_DIR"))
+        if args.command == "fetch":
+            if args.target == "likes":
+                return 0 if fetch_likes(conn, data_dir, env("XLIKES_X_USER")) == 0 else 1
+            if args.target == "quotes":
+                report_quotes(fetch_quotes(conn, data_dir))
+                return 0
+            requested, missing = fetch_likejs(conn, data_dir, args.paths)
+            print(f"requested {len(requested)}, not available {len(missing)}")
+            return 0
+        if args.command == "ingest":
+            return 0 if run_ingest(conn, data_dir) else 1
+        if args.command == "sync":
+            return sync(conn, data_dir)
+        for tweet_id in args.tweet_ids:
+            try:
+                deleted = delete(conn, data_dir, tweet_id)
+            except DeleteError as e:
+                print(e, file=sys.stderr)
+                return 1
+            print(f"deleted {' '.join(map(str, deleted))}")
     return 0

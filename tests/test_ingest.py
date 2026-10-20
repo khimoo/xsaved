@@ -1,4 +1,5 @@
 import hashlib
+from pathlib import Path
 
 from xlikes import cli, db
 from xlikes.ingest import ingest, refresh_search_text
@@ -15,7 +16,8 @@ def tweets(conn):
 
 def test_migrate_is_idempotent(conn):
     db.migrate(conn)
-    assert conn.execute("SELECT count(*) FROM schema_migrations").fetchone()[0] == 1
+    scripts = sorted(p.stem for p in (Path(db.__file__).parent / "sql").glob("*.sql"))
+    assert [v for (v,) in conn.execute("SELECT version FROM schema_migrations ORDER BY version")] == scripts
 
 
 def test_liked_tweets_and_media(conn, data_dir, write_meta, write_media):

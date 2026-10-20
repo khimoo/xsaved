@@ -4,13 +4,23 @@ X でいいねしたツイートを、本文、画像、動画、引用元ごと
 
 ## コマンド
 
-設定は環境変数で渡す。`XLIKES_DATA_DIR` はデータのディレクトリ、`XLIKES_DATABASE_URL` は Postgres への接続文字列（psycopg の conninfo）。`XLIKES_DATABASE_URL` を設定しなければ、libpq の `PG*` 環境変数が使われる。
+設定は環境変数で渡す。
+
+- `XLIKES_DATA_DIR`：データのディレクトリ。
+- `XLIKES_DATABASE_URL`：Postgres への接続文字列（psycopg の conninfo）。設定しなければ、libpq の `PG*` 環境変数が使われる。
+- `XLIKES_X_USER`：いいね欄を取得する X のユーザー名。
+- `XLIKES_COOKIES_FROM_BROWSER`：X のログイン状態を読むブラウザ。既定は `firefox`。
+- `XLIKES_GALLERY_DL`：gallery-dl の実行ファイル。既定は PATH の `gallery-dl`。
 
 ```
-python -m xlikes migrate        スキーマを適用する
-python -m xlikes ingest         gallery-dl が書き出したメタデータとメディアを DB に登録する
-python -m xlikes delete <ID>... いいねしたツイートを、引用元、メディア、メタデータごと削除する
-python -m xlikes status         処理が終わっていない件数と、最後の実行の結果を出す
+python -m xlikes migrate               スキーマを適用する
+python -m xlikes sync                  いいね欄の新しい分と、まだ辿っていない引用元を取得して登録する
+python -m xlikes fetch likes           いいね欄を、取得済みのファイルが 20 件続くまで取得する
+python -m xlikes fetch quotes          引用元を取得し直して、その先の引用を辿る
+python -m xlikes fetch likejs <path>   公式アーカイブの like.js にあるいいねのうち、未登録のものを取得する
+python -m xlikes ingest                gallery-dl が書き出したメタデータとメディアを DB に登録する
+python -m xlikes delete <ID>...        いいねしたツイートを、引用元、メディア、メタデータごと削除する
+python -m xlikes status                処理が終わっていない件数と、最後の実行の結果を出す
 ```
 
 ## テスト
