@@ -1,0 +1,26 @@
+# x-likes-archive
+
+X でいいねしたツイートを、本文、画像、動画、引用元ごと手元に保存し、意味検索と似たツイートの検索をできるようにするツール。設計は [docs/design.md](docs/design.md) にある。
+
+## コマンド
+
+設定は環境変数で渡す。`XLIKES_DATA_DIR` はデータのディレクトリ、`XLIKES_DATABASE_URL` は Postgres への接続文字列（psycopg の conninfo）。`XLIKES_DATABASE_URL` を設定しなければ、libpq の `PG*` 環境変数が使われる。
+
+```
+python -m xlikes migrate        スキーマを適用する
+python -m xlikes ingest         gallery-dl が書き出したメタデータとメディアを DB に登録する
+python -m xlikes delete <ID>... いいねしたツイートを、引用元、メディア、メタデータごと削除する
+python -m xlikes status         処理が終わっていない件数と、最後の実行の結果を出す
+```
+
+## テスト
+
+テストは一時的な Postgres を起動して使う。pgvector と PGroonga を入れた Postgres の `bin` を `XLIKES_TEST_PG_BIN` で渡す。
+
+```
+pg=$(nix build --impure --no-link --print-out-paths --expr \
+  'let pkgs = (builtins.getFlake "nixpkgs").legacyPackages.x86_64-linux; in pkgs.postgresql_17.withPackages (p: [ p.pgvector p.pgroonga ])')
+py=$(nix build --impure --no-link --print-out-paths --expr \
+  'let pkgs = (builtins.getFlake "nixpkgs").legacyPackages.x86_64-linux; in pkgs.python3.withPackages (ps: [ ps.psycopg ps.pytest ])')
+XLIKES_TEST_PG_BIN=$pg/bin $py/bin/python -m pytest -q
+```
