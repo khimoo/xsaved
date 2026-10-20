@@ -18,11 +18,15 @@ X でいいねしたツイートを、本文、メタデータ、画像、動画
 
 ## 取得
 
-gallery-dl（nixpkgs の 1.32.1）の `https://x.com/<user>/likes` を使う。ブラウザのクッキーで認証し、`--write-metadata` でツイートの JSON を、`--download-archive` で取得済みの記録を残す。メディアの保存も gallery-dl に任せる。
+gallery-dl（nixpkgs の 1.32.1）の `https://x.com/<user>/likes` を使う。ブラウザのクッキー（`--cookies-from-browser firefox`）で認証し、`--download-archive` で取得済みの記録を残す。メディアの保存も gallery-dl に任せる。
+
+ツイートの JSON は、`--write-metadata` ではなく、`event` を `post` にした `metadata` ポストプロセッサで、ツイートごとに `{tweet_id}.json` として書き出す。あわせて `extractor.twitter.text-tweets` を `true` にする。`--write-metadata` はメディアのファイルごとに書き出すので、本文だけのツイートの JSON が残らない。2026-10-20 に先頭 125 件で試したところ、71 件が本文だけのツイートだった。
+
+gallery-dl のメタデータには、いいねした日時が入らない。ツイートの投稿日時（`date`）とは別物なので、いいねの順序は取得した順で記録する。
 
 Likes タイムラインは全件を返さない。旧 API の `favorites/list` は直近 4,000 件しか返さなかった（[Micah Lee, 2019](https://micahflee.com/with-semiphemeral-you-can-delete-your-old-twitter-likes-but-its-noisy/)）。現在の Web 版のいいねタブも 3,200 件前後で止まるという報告がある（未検証）。そのため初回だけ、公式のデータアーカイブの `like.js` から全期間のいいねの ID を取り出し、`https://x.com/i/status/<id>` の形で gallery-dl の `-i` に渡して取得する。
 
-動画は、指定ビットレートが 10,368 kbps の変種（多くは 1080p）までを保存し、25,128 kbps の 4K の変種は保存しない。
+動画は、指定ビットレートが 10,368 kbps の変種（多くは 1080p）までを保存し、25,128 kbps の 4K の変種は保存しない。gallery-dl は既定で最も高いビットレートの変種を選ぶ。1080p の動画でも 2,176 kbps の変種までしかないものがある。
 
 ## いいねの状態の判定
 
