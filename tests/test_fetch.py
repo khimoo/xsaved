@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from xlikes import cli
-from xlikes.fetch import ABORT_AFTER
+from xlikes.fetch import ABORT_AFTER, STOPPED_AFTER
 
 L, Q, R, S = (1_900_000_000_000_000_040 + i for i in range(4))
 LIKES_URL = "https://x.com/someone/likes"
@@ -135,3 +135,29 @@ def test_fetch_likejs_resumes_and_does_not_retry_unavailable(conn, data_dir, gal
     assert cli.main(["ingest"]) == 0
     assert ids(conn, True) == {L, R}
     assert dict(conn.execute("SELECT tweet_id, ok FROM likejs_fetches").fetchall()) == {L: True, Q: False, R: True, S: False}
+
+
+def test_fetch_likejs_does_not_record_tail_after_a_stop(conn, data_dir, gallery_dl, tmp_path):
+    # アカウントのロックや回線の切断で途中から全部失敗したら、その先を取得できないものとして記録しない。
+    tweet_ids = [2_000_000_000_000_000_000 + i for i in range(STOPPED_AFTER + 2)]
+    gallery_dl({status_url(t): {"returncode": 0, "tweets": [{"tweet_id": t}]} for t in tweet_ids[:2]})
+    likejs = write_likejs(tmp_path / "like.js", tweet_ids)
+
+    assert cli.main(["fetch", "likejs", str(likejs)]) == 1
+    assert dict(conn.execute("SELECT tweet_id, ok FROM likejs_fetches").fetchall()) == {
+        tweet_ids[0]: True, tweet_ids[1]: True}
+
+
+def test_quotes_after_a_stop_are_fetched_again(conn, data_dir, gallery_dl):
+    liked = [2_100_000_000_000_000_000 + i for i in range(STOPPED_AFTER + 1)]
+    quoted = [2_200_000_000_000_000_000 + i for i in range(STOPPED_AFTER + 1)]
+    timeline = [{"tweet_id": t} for t in liked] + [{"tweet_id": q, "quote_id": t} for t, q in zip(liked, quoted)]
+    calls = gallery_dl({
+        LIKES_URL: {"returncode": 0, "tweets": timeline},
+        status_url(quoted[0]): {"returncode": 0, "tweets": [{"tweet_id": quoted[0]}]},
+    })
+
+    assert cli.main(["sync"]) == 1
+    assert conn.execute("SELECT tweet_id, ok FROM quote_fetches").fetchall() == [(quoted[0], True)]
+    assert cli.main(["sync"]) == 1
+    assert calls()[-1]["urls"] == [status_url(q) for q in quoted[1:]]

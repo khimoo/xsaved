@@ -27,9 +27,17 @@ def run_ingest(conn, data_dir: Path) -> bool:
     return True
 
 
-def report_quotes(missing: list[int]) -> None:
+def report_stop(stopped: bool) -> bool:
+    if stopped:
+        print("gallery-dl stopped partway (account locked or network down?); the rest will be requested again",
+              file=sys.stderr)
+    return stopped
+
+
+def report_quotes(missing: list[int], stopped: bool) -> bool:
     if missing:
         print(f"quoted tweets not available: {' '.join(map(str, missing))}", file=sys.stderr)
+    return report_stop(stopped)
 
 
 def sync(conn, data_dir: Path) -> int:
@@ -37,8 +45,8 @@ def sync(conn, data_dir: Path) -> int:
     fetched = fetch_likes(conn, data_dir, env("XLIKES_X_USER")) == 0
     ok = run_ingest(conn, data_dir)
     if ok:
-        report_quotes(fetch_quotes(conn, data_dir))
-        ok = run_ingest(conn, data_dir)
+        stopped = report_quotes(*fetch_quotes(conn, data_dir))
+        ok = run_ingest(conn, data_dir) and not stopped
     return 0 if fetched and ok else 1
 
 
@@ -111,11 +119,10 @@ def main(argv: list[str] | None = None) -> int:
             if args.target == "likes":
                 return 0 if fetch_likes(conn, data_dir, env("XLIKES_X_USER")) == 0 else 1
             if args.target == "quotes":
-                report_quotes(fetch_quotes(conn, data_dir))
-                return 0
-            requested, missing = fetch_likejs(conn, data_dir, args.paths, args.limit)
+                return 1 if report_quotes(*fetch_quotes(conn, data_dir)) else 0
+            requested, missing, stopped = fetch_likejs(conn, data_dir, args.paths, args.limit)
             print(f"requested {len(requested)}, not available {len(missing)}")
-            return 0
+            return 1 if report_stop(stopped) else 0
         if args.command == "ingest":
             return 0 if run_ingest(conn, data_dir) else 1
         if args.command == "sync":

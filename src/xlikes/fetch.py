@@ -12,6 +12,10 @@ from .ingest import parse_name
 # いいね欄は新しい順に並ぶので、取得済みのファイルがこの数だけ続いたら、それより古い分は取得済みとみなして止める。
 ABORT_AFTER = 20
 
+# アカウントのロックや回線の切断が起きると、gallery-dl はそれ以降のツイートをすべて取得できない。
+# 末尾にこの件数だけ失敗が続いたら途中で止まったとみなし、その失敗は取得できないものとして記録しない。
+STOPPED_AFTER = 20
+
 
 def write_config(path: Path, data_dir: Path, source: str, skip) -> None:
     config = {
@@ -53,6 +57,23 @@ def run_gallery_dl(data_dir: Path, source: str, urls: list[str], skip=True) -> i
         return subprocess.run(command).returncode
 
 
+def settle(tweet_ids: list[int], fetched: set[int]) -> tuple[list[int], bool]:
+    """gallery-dl は渡した順に取得する。結果を記録してよい ID と、途中で止まったかどうかを返す。"""
+    last = max((i for i, t in enumerate(tweet_ids) if t in fetched), default=-1)
+    if len(tweet_ids) - 1 - last >= STOPPED_AFTER:
+        return tweet_ids[:last + 1], True
+    return tweet_ids, False
+
+
+def record_fetches(conn: psycopg.Connection, table: str, tweet_ids: list[int], fetched: set[int]) -> None:
+    with conn.cursor() as cursor:
+        cursor.executemany(
+            f"INSERT INTO {table} (tweet_id, ok) VALUES (%s, %s)"
+            " ON CONFLICT (tweet_id) DO UPDATE SET ok = EXCLUDED.ok, fetched_at = now()",
+            [(t, t in fetched) for t in tweet_ids],
+        )
+
+
 def fetch_likes(conn: psycopg.Connection, data_dir: Path, user: str) -> int:
     run_id = db.start_run(conn, "fetch-likes")
     returncode = run_gallery_dl(data_dir, "likes", [f"https://x.com/{user}/likes"], skip=f"abort:{ABORT_AFTER}")
@@ -75,21 +96,17 @@ def quotes_to_fetch(conn: psycopg.Connection, data_dir: Path) -> list[int]:
     return [tweet_id for (tweet_id,) in rows if tweet_id not in reached]
 
 
-def fetch_quotes(conn: psycopg.Connection, data_dir: Path) -> list[int]:
+def fetch_quotes(conn: psycopg.Connection, data_dir: Path) -> tuple[list[int], bool]:
     run_id = db.start_run(conn, "fetch-quotes")
     tweet_ids = quotes_to_fetch(conn, data_dir)
     if tweet_ids:
         run_gallery_dl(data_dir, "quotes", [f"https://x.com/i/status/{t}" for t in tweet_ids])
     # 削除済みなどで取得できない引用元があっても失敗にはしない。取れなかったものは ok=false で残し、取り直さない。
-    missing = [t for t in tweet_ids if not (data_dir / "meta" / "quotes" / f"{t}_0.json").exists()]
-    with conn.cursor() as cursor:
-        cursor.executemany(
-            "INSERT INTO quote_fetches (tweet_id, ok) VALUES (%s, %s)"
-            " ON CONFLICT (tweet_id) DO UPDATE SET ok = EXCLUDED.ok, fetched_at = now()",
-            [(t, t not in missing) for t in tweet_ids],
-        )
-    db.finish_run(conn, run_id)
-    return missing
+    fetched = {t for t in tweet_ids if (data_dir / "meta" / "quotes" / f"{t}_0.json").exists()}
+    settled, stopped = settle(tweet_ids, fetched)
+    record_fetches(conn, "quote_fetches", settled, fetched)
+    db.finish_run(conn, run_id, error="gallery-dl stopped partway" if stopped else None)
+    return [t for t in settled if t not in fetched], stopped
 
 
 def read_likejs(paths: list[Path]) -> list[int]:
@@ -111,17 +128,13 @@ def likejs_to_fetch(conn: psycopg.Connection, data_dir: Path, paths: list[Path])
 
 def fetch_likejs(
     conn: psycopg.Connection, data_dir: Path, paths: list[Path], limit: int | None = None
-) -> tuple[list[int], list[int]]:
+) -> tuple[list[int], list[int], bool]:
     run_id = db.start_run(conn, "fetch-likejs")
     tweet_ids = likejs_to_fetch(conn, data_dir, paths)[:limit]
     if tweet_ids:
         run_gallery_dl(data_dir, "likejs", [f"https://x.com/i/status/{t}" for t in tweet_ids])
-    missing = [t for t in tweet_ids if not (data_dir / "meta" / "likejs" / f"{t}_0.json").exists()]
-    with conn.cursor() as cursor:
-        cursor.executemany(
-            "INSERT INTO likejs_fetches (tweet_id, ok) VALUES (%s, %s)"
-            " ON CONFLICT (tweet_id) DO UPDATE SET ok = EXCLUDED.ok, fetched_at = now()",
-            [(t, t not in missing) for t in tweet_ids],
-        )
-    db.finish_run(conn, run_id)
-    return tweet_ids, missing
+    fetched = {t for t in tweet_ids if (data_dir / "meta" / "likejs" / f"{t}_0.json").exists()}
+    settled, stopped = settle(tweet_ids, fetched)
+    record_fetches(conn, "likejs_fetches", settled, fetched)
+    db.finish_run(conn, run_id, error="gallery-dl stopped partway" if stopped else None)
+    return tweet_ids, [t for t in settled if t not in fetched], stopped
