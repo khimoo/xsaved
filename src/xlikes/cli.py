@@ -71,6 +71,7 @@ def main(argv: list[str] | None = None) -> int:
     targets.add_parser("quotes", help="quoted tweets whose own quotes have not been followed yet")
     likejs_parser = targets.add_parser("likejs", help="liked tweets listed in like.js of the X archive")
     likejs_parser.add_argument("paths", nargs="+", type=Path)
+    likejs_parser.add_argument("--limit", type=int, help="request at most this many tweets")
     commands.add_parser("ingest", help="register gallery-dl metadata and media in the database")
     commands.add_parser("sync", help="fetch likes, ingest, fetch quotes and ingest again")
     delete_parser = commands.add_parser("delete", help="delete liked tweets from the database and disk")
@@ -112,7 +113,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.target == "quotes":
                 report_quotes(fetch_quotes(conn, data_dir))
                 return 0
-            requested, missing = fetch_likejs(conn, data_dir, args.paths)
+            requested, missing = fetch_likejs(conn, data_dir, args.paths, args.limit)
             print(f"requested {len(requested)}, not available {len(missing)}")
             return 0
         if args.command == "ingest":

@@ -101,12 +101,27 @@ def read_likejs(paths: list[Path]) -> list[int]:
     return tweet_ids
 
 
-def fetch_likejs(conn: psycopg.Connection, data_dir: Path, paths: list[Path]) -> tuple[list[int], list[int]]:
-    run_id = db.start_run(conn, "fetch-likejs")
+def likejs_to_fetch(conn: psycopg.Connection, data_dir: Path, paths: list[Path]) -> list[int]:
+    # 登録前に中断した分は、メタデータが書き出されていれば取り直さない。
     known = {t for (t,) in conn.execute("SELECT id FROM tweets WHERE liked")}
-    tweet_ids = [t for t in dict.fromkeys(read_likejs(paths)) if t not in known]
+    known |= {t for (t,) in conn.execute("SELECT tweet_id FROM likejs_fetches")}
+    meta = data_dir / "meta" / "likejs"
+    return [t for t in dict.fromkeys(read_likejs(paths)) if t not in known and not (meta / f"{t}_0.json").exists()]
+
+
+def fetch_likejs(
+    conn: psycopg.Connection, data_dir: Path, paths: list[Path], limit: int | None = None
+) -> tuple[list[int], list[int]]:
+    run_id = db.start_run(conn, "fetch-likejs")
+    tweet_ids = likejs_to_fetch(conn, data_dir, paths)[:limit]
     if tweet_ids:
         run_gallery_dl(data_dir, "likejs", [f"https://x.com/i/status/{t}" for t in tweet_ids])
     missing = [t for t in tweet_ids if not (data_dir / "meta" / "likejs" / f"{t}_0.json").exists()]
+    with conn.cursor() as cursor:
+        cursor.executemany(
+            "INSERT INTO likejs_fetches (tweet_id, ok) VALUES (%s, %s)"
+            " ON CONFLICT (tweet_id) DO UPDATE SET ok = EXCLUDED.ok, fetched_at = now()",
+            [(t, t not in missing) for t in tweet_ids],
+        )
     db.finish_run(conn, run_id)
     return tweet_ids, missing

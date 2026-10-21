@@ -109,3 +109,29 @@ def test_fetch_likejs_skips_known_likes(conn, data_dir, gallery_dl, tmp_path):
     assert calls()[-1]["urls"] == [status_url(R), status_url(S)]
     assert cli.main(["ingest"]) == 0
     assert ids(conn, True) == {L, R}
+
+
+def write_likejs(path, tweet_ids):
+    items = [{"like": {"tweetId": str(t), "fullText": "", "expandedUrl": ""}} for t in tweet_ids]
+    path.write_text("window.YTD.like.part0 = " + json.dumps(items), encoding="utf-8")
+    return path
+
+
+def test_fetch_likejs_resumes_and_does_not_retry_unavailable(conn, data_dir, gallery_dl, tmp_path):
+    # 全件では数万件になるので、件数を区切って何度も実行する。
+    calls = gallery_dl({
+        status_url(L): {"returncode": 0, "tweets": [{"tweet_id": L, "content": "一件目"}]},
+        status_url(R): {"returncode": 0, "tweets": [{"tweet_id": R, "content": "三件目"}]},
+    })
+    likejs = write_likejs(tmp_path / "like.js", [L, Q, R, S])
+
+    assert cli.main(["fetch", "likejs", "--limit", "2", str(likejs)]) == 0
+    assert calls()[-1]["urls"] == [status_url(L), status_url(Q)]
+    # 取得できなかった Q は記録して、次からは取り直さない。登録前の L も、メタデータがあるので取り直さない。
+    assert cli.main(["fetch", "likejs", "--limit", "2", str(likejs)]) == 0
+    assert calls()[-1]["urls"] == [status_url(R), status_url(S)]
+    assert cli.main(["fetch", "likejs", str(likejs)]) == 0
+    assert len(calls()) == 2
+    assert cli.main(["ingest"]) == 0
+    assert ids(conn, True) == {L, R}
+    assert dict(conn.execute("SELECT tweet_id, ok FROM likejs_fetches").fetchall()) == {L: True, Q: False, R: True, S: False}

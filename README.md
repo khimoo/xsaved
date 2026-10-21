@@ -17,7 +17,7 @@ python -m xlikes migrate               スキーマを適用する
 python -m xlikes sync                  いいね欄の新しい分と、まだ辿っていない引用元を取得して登録する
 python -m xlikes fetch likes           いいね欄を、取得済みのファイルが 20 件続くまで取得する
 python -m xlikes fetch quotes          引用元を取得し直して、その先の引用を辿る
-python -m xlikes fetch likejs <path>   公式アーカイブの like.js にあるいいねのうち、未登録のものを取得する
+python -m xlikes fetch likejs <path>   公式アーカイブの like.js にあるいいねのうち、未登録のものを取得する。--limit で件数を区切る。取得を試したものは記録し、取り直さない
 python -m xlikes ingest                gallery-dl が書き出したメタデータとメディアを DB に登録する
 python -m xlikes delete <ID>...        いいねしたツイートを、引用元、メディア、メタデータごと削除する
 python -m xlikes status                処理が終わっていない件数と、最後の実行の結果を出す
