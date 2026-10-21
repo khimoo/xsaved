@@ -1,5 +1,9 @@
 import hashlib
+import threading
+import uuid
 from pathlib import Path
+
+import psycopg
 
 from xlikes import cli, db
 from xlikes.ingest import ingest, refresh_search_text
@@ -18,6 +22,30 @@ def test_migrate_is_idempotent(conn):
     db.migrate(conn)
     scripts = sorted(p.stem for p in (Path(db.__file__).parent / "sql").glob("*.sql"))
     assert [v for (v,) in conn.execute("SELECT version FROM schema_migrations ORDER BY version")] == scripts
+
+
+def test_concurrent_migrations_apply_each_script_once(pg_socket_dir):
+    # 定期実行の二つのサービスは、どちらも始めに migrate を実行する。
+    name = f"t_{uuid.uuid4().hex[:12]}"
+    with psycopg.connect(host=pg_socket_dir, user="postgres", dbname="postgres", autocommit=True) as admin:
+        admin.execute(f'CREATE DATABASE "{name}"')
+    barrier = threading.Barrier(2)
+    errors = []
+
+    def run():
+        with psycopg.connect(host=pg_socket_dir, user="postgres", dbname=name, autocommit=True) as conn:
+            barrier.wait()
+            try:
+                db.migrate(conn)
+            except Exception as e:
+                errors.append(e)
+
+    threads = [threading.Thread(target=run) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert errors == []
 
 
 def test_liked_tweets_and_media(conn, data_dir, write_meta, write_media):

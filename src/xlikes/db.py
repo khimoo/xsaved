@@ -9,7 +9,19 @@ def connect() -> psycopg.Connection:
     return psycopg.connect(os.environ.get("XLIKES_DATABASE_URL", ""), autocommit=True)
 
 
+MIGRATION_LOCK = 0x786C696B  # "xlik"
+
+
 def migrate(conn: psycopg.Connection) -> None:
+    # 定期実行のサービスがそれぞれ始めに migrate を実行するので、同時に来ても同じ SQL を二度流さないようにする。
+    conn.execute("SELECT pg_advisory_lock(%s)", (MIGRATION_LOCK,))
+    try:
+        apply_migrations(conn)
+    finally:
+        conn.execute("SELECT pg_advisory_unlock(%s)", (MIGRATION_LOCK,))
+
+
+def apply_migrations(conn: psycopg.Connection) -> None:
     conn.execute(
         "CREATE TABLE IF NOT EXISTS schema_migrations"
         " (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())"
