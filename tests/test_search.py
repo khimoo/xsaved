@@ -1,4 +1,11 @@
-from xlikes.embed import RURI_DOCUMENT_PREFIX, embed_images, embed_tweets, length_aware, tweet_inputs
+from xlikes.embed import (
+    RURI_DOCUMENT_PREFIX,
+    embed_images,
+    embed_tweets,
+    length_aware,
+    truncate_tokens,
+    tweet_inputs,
+)
 from xlikes.ingest import ingest
 from xlikes.ocr import run_ocr
 from xlikes.search import rrf, search, similar
@@ -65,15 +72,26 @@ def test_embeddings_are_recomputed_only_when_input_changes(conn, data_dir, write
         return [axis(0, 768) for _ in texts]
 
     ruri, _ = tweet_inputs(conn)
-    assert embed_tweets(conn, "tweet_ruri", "ruri", ruri, encode) == 3
-    assert embed_tweets(conn, "tweet_ruri", "ruri", ruri, encode) == 0
+    assert embed_tweets(conn, "tweet_ruri", "ruri", ruri, encode) == (3, [])
+    assert embed_tweets(conn, "tweet_ruri", "ruri", ruri, encode) == (0, [])
     assert all(text.startswith(RURI_DOCUMENT_PREFIX) for text in encoded)
 
     run_ocr(conn, data_dir, lambda path: "読めた文字", engine="fake")
     ruri, qwen = tweet_inputs(conn)
-    assert embed_tweets(conn, "tweet_ruri", "ruri", ruri, encode) == 2
+    assert embed_tweets(conn, "tweet_ruri", "ruri", ruri, encode) == (2, [])
     # Qwen の本文の入力には OCR の文字を入れない。
     assert "読めた文字" not in qwen[M]
+
+
+def test_tweets_without_a_vector_are_reported_and_retried(conn, data_dir, write_meta, write_media):
+    setup_tweets(conn, data_dir, write_meta, write_media)
+    ruri, _ = tweet_inputs(conn)
+
+    def encode(texts):
+        return [None if text == ruri[N] else axis(0, 768) for text in texts]
+
+    assert embed_tweets(conn, "tweet_ruri", "ruri", ruri, encode) == (2, [N])
+    assert embed_tweets(conn, "tweet_ruri", "ruri", ruri, lambda texts: [axis(0, 768) for _ in texts]) == (1, [])
 
 
 def test_same_image_is_embedded_once(conn, data_dir, write_meta, write_media):
@@ -131,3 +149,43 @@ def test_length_aware_batches_long_inputs_alone():
     # 入力の順に結果が並び、区分ごとにまとめる件数が変わる。
     assert vectors == [[1.0], [6.0], [50.0], [2.0]]
     assert sorted(calls) == [(1, 1), (1, 4), (2, 32)]
+
+
+class OutOfMemory(Exception):
+    pass
+
+
+def test_length_aware_halves_batches_and_skips_inputs_that_never_fit():
+    calls = []
+
+    class Model:
+        def encode(self, texts, batch_size):
+            calls.append((len(texts), batch_size))
+            # 一度に計算する文字数の合計が 10 を超えると、メモリが足りなくなる。
+            for start in range(0, len(texts), batch_size):
+                if sum(len(t) for t in texts[start:start + batch_size]) > 10:
+                    raise OutOfMemory
+            return [[float(len(t))] for t in texts]
+
+    encode = length_aware(Model(), ((100, 4),), OutOfMemory)
+    vectors = encode(["aaa", "bbb", "ccc", "dd", "x" * 20, "e"])
+    assert vectors == [[3.0], [3.0], [3.0], [2.0], None, [1.0]]
+    assert calls[:2] == [(6, 4), (6, 2)]
+    assert calls[2:] == [(1, 1)] * 6
+
+
+def test_truncate_tokens_cuts_at_a_token_boundary():
+    class Tokenizer:
+        def num_special_tokens_to_add(self):
+            return 2
+
+        def __call__(self, texts, add_special_tokens, return_offsets_mapping):
+            # 1 文字を 1 トークンとし、絵文字だけを 2 トークンにする。
+            def offsets(text):
+                return [(i, i + 1) for i, c in enumerate(text) for _ in range(2 if c == "😀" else 1)]
+
+            return {"offset_mapping": [offsets(text) for text in texts]}
+
+    inputs = {1: "abcdef", 2: "ab", 3: "ab😀cd"}
+    # 特殊トークンの 2 を除いて 3 トークンまで残す。絵文字は途中で切らず、丸ごと捨てる。
+    assert truncate_tokens(Tokenizer(), inputs, 5) == {1: "abc", 2: "ab", 3: "ab"}

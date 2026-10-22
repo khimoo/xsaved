@@ -135,12 +135,15 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "embed":
             from .embed import run_embed_images, run_embed_text
 
-            if args.target == "text":
-                ruri_done, qwen_done = run_embed_text(conn)
-                print(f"embedded {ruri_done} tweets with ruri, {qwen_done} with qwen")
-            else:
+            if args.target == "images":
                 print(f"embedded {run_embed_images(conn, data_dir)} images")
-            return 0
+                return 0
+            (ruri_done, ruri_failed), (qwen_done, qwen_failed) = run_embed_text(conn)
+            print(f"embedded {ruri_done} tweets with ruri, {qwen_done} with qwen")
+            for name, failed in (("ruri", ruri_failed), ("qwen", qwen_failed)):
+                if failed:
+                    print(f"{name}: out of GPU memory for {' '.join(map(str, failed))}", file=sys.stderr)
+            return 1 if ruri_failed or qwen_failed else 0
         for tweet_id in args.tweet_ids:
             try:
                 deleted = delete(conn, data_dir, tweet_id)

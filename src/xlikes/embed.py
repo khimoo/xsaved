@@ -1,3 +1,4 @@
+import gc
 import hashlib
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -11,6 +12,9 @@ RURI = ("cl-nagoya/ruri-v3-310m", "18b60fb8c2b9df296fb4212bb7d23ef94e579cd3")
 QWEN = ("Qwen/Qwen3-VL-Embedding-2B", "9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda")
 # RX 6600 の VRAM で収まる大きさ。測定は docs/design.md の「埋め込み」の節。
 QWEN_TEXT_LIMIT = 2000
+# モデルの上限は 8,192 トークンだが、この GPU では省メモリのアテンションが使えず、8,192 トークンの
+# アテンションの行列だけで 3 GiB 要って VRAM に収まらない。4,096 トークンなら 0.75 GiB で済む。
+RURI_MAX_TOKENS = 4096
 IMAGE_SIDE = 768
 RURI_DOCUMENT_PREFIX = "検索文書: "
 RURI_QUERY_PREFIX = "検索クエリ: "
@@ -39,22 +43,45 @@ def tweet_inputs(conn: psycopg.Connection) -> tuple[dict[int, str], dict[int, st
     return ruri, qwen
 
 
+def truncate_tokens(tokenizer, inputs: dict[int, str], limit: int) -> dict[int, str]:
+    """特殊トークンを含めて limit トークンに収まるよう、入力の文字列の末尾を切る。
+
+    モデルに切らせず文字列を切るのは、入力のハッシュが実際の入力を表すようにするため。
+    上限を変えても、計算し直すのは上限を超えるツイートだけになる。
+    """
+    keep = limit - tokenizer.num_special_tokens_to_add()
+    tweet_ids = list(inputs)
+    encoded = tokenizer([inputs[t] for t in tweet_ids], add_special_tokens=False, return_offsets_mapping=True)
+    truncated = {}
+    for tweet_id, offsets in zip(tweet_ids, encoded["offset_mapping"]):
+        text = inputs[tweet_id]
+        # 最初に捨てるトークンの始まりで切る。1 文字が複数のトークンになる場合も、その文字ごと捨てる。
+        truncated[tweet_id] = text if len(offsets) <= keep else text[:offsets[keep][0]]
+    return truncated
+
+
 def embed_tweets(conn: psycopg.Connection, table: str, model_label: str, inputs: dict[int, str],
-                 encode: Encoder, batch_size: int = 32) -> int:
+                 encode: Encoder, batch_size: int = 32) -> tuple[int, list[int]]:
+    """入力が変わったツイートを埋め込み、計算できた件数と、ベクトルが None だったツイートを返す。"""
     stored = dict(conn.execute(f"SELECT tweet_id, input_hash FROM {table}").fetchall())
     todo = [(t, text, input_hash(model_label, text)) for t, text in inputs.items()]
     todo = [item for item in todo if stored.get(item[0]) != item[2]]
+    done = 0
+    failed = []
     for start in range(0, len(todo), batch_size):
         chunk = todo[start:start + batch_size]
         vectors = encode([text for _, text, _ in chunk])
+        rows = [(t, vector_literal(v), model_label, h) for (t, _, h), v in zip(chunk, vectors) if v is not None]
+        failed += [t for (t, _, _), v in zip(chunk, vectors) if v is None]
         with conn.cursor() as cursor:
             cursor.executemany(
                 f"INSERT INTO {table} (tweet_id, embedding, model, input_hash) VALUES (%s, %s::vector, %s, %s)"
                 " ON CONFLICT (tweet_id) DO UPDATE SET embedding = EXCLUDED.embedding, model = EXCLUDED.model,"
                 " input_hash = EXCLUDED.input_hash, embedded_at = now()",
-                [(t, vector_literal(v), model_label, h) for (t, _, h), v in zip(chunk, vectors)],
+                rows,
             )
-    return len(todo)
+        done += len(rows)
+    return done, failed
 
 
 def embed_images(conn: psycopg.Connection, data_dir: Path, model_label: str, encode: Encoder) -> int:
@@ -79,12 +106,36 @@ def embed_images(conn: psycopg.Connection, data_dir: Path, model_label: str, enc
     return done
 
 
-def length_aware(model, limits: tuple[tuple[int, int], ...]) -> Encoder:
+def length_aware(model, limits: tuple[tuple[int, int], ...],
+                 out_of_memory: type[BaseException] | tuple[type[BaseException], ...] = ()) -> Encoder:
     """文字数の区分ごとにまとめる件数を変えて埋め込む関数を返す。
 
     この GPU ではアテンションのメモリが入力の長さの 2 乗で増えるので、長い入力ほど少ない件数でまとめる。
     limits は (文字数の上限, まとめる件数) の組で、どの上限も超える入力は 1 件ずつ計算する。
+
+    out_of_memory の例外が起きたら、まとめる件数を半分にしてやり直す。1 件ずつでも収まらない入力は
+    ベクトルを None にして、残りの入力の計算を続ける。
     """
+    def encode_batches(texts, size):
+        while size > 1:
+            try:
+                return list(model.encode(texts, batch_size=size))
+            except out_of_memory:
+                pass
+            # except の中では、失敗した計算のテンソルをトレースバックがまだ参照しているので、抜けてから片付ける。
+            gc.collect()
+            size //= 2
+        vectors = []
+        for text in texts:
+            try:
+                vectors.append(model.encode([text], batch_size=1)[0])
+                continue
+            except out_of_memory:
+                pass
+            gc.collect()
+            vectors.append(None)
+        return vectors
+
     def encode(texts):
         texts = list(texts)
         vectors = [None] * len(texts)
@@ -93,7 +144,7 @@ def length_aware(model, limits: tuple[tuple[int, int], ...]) -> Encoder:
             size = next((batch for limit, batch in limits if len(text) <= limit), 1)
             buckets.setdefault(size, []).append(index)
         for size, indexes in buckets.items():
-            for index, vector in zip(indexes, model.encode([texts[i] for i in indexes], batch_size=size)):
+            for index, vector in zip(indexes, encode_batches([texts[i] for i in indexes], size)):
                 vectors[index] = vector
         return vectors
     return encode
@@ -128,26 +179,34 @@ def shrink(path: Path):
     return image
 
 
-def run_embed_text(conn: psycopg.Connection) -> tuple[int, int]:
+def run_embed_text(conn: psycopg.Connection) -> tuple[tuple[int, list[int]], tuple[int, list[int]]]:
+    """ruri と Qwen3-VL-Embedding で本文を埋め込み、モデルごとに計算できた件数と、VRAM に収まらなかったツイートを返す。"""
+    import torch
+
     run_id = db.start_run(conn, "embed-text")
     try:
         ruri_inputs, qwen_inputs = tweet_inputs(conn)
         # 二つのモデルを同時に VRAM に載せないよう、一つずつ読み込んで解放する。
         model = load_model(RURI)
-        ruri_done = embed_tweets(conn, "tweet_ruri", label(RURI), ruri_inputs,
-                                 length_aware(model, ((512, 32), (2048, 4))))
+        model.max_seq_length = RURI_MAX_TOKENS
+        ruri_inputs = truncate_tokens(model.tokenizer, ruri_inputs, RURI_MAX_TOKENS)
+        ruri = embed_tweets(conn, "tweet_ruri", label(RURI), ruri_inputs,
+                            length_aware(model, ((512, 32), (2048, 4)), torch.OutOfMemoryError))
         model = None
         free_gpu()
         model = load_qwen()
-        qwen_done = embed_tweets(conn, "tweet_qwen", label(QWEN), qwen_inputs,
-                                 length_aware(model, ((512, 8),)), batch_size=8)
+        qwen = embed_tweets(conn, "tweet_qwen", label(QWEN), qwen_inputs,
+                            length_aware(model, ((512, 8),), torch.OutOfMemoryError), batch_size=8)
         model = None
         free_gpu()
     except BaseException as e:
         db.finish_run(conn, run_id, error=f"{type(e).__name__}: {e}")
         raise
-    db.finish_run(conn, run_id)
-    return ruri_done, qwen_done
+    error = None
+    if ruri[1] or qwen[1]:
+        error = f"out of GPU memory for {len(ruri[1])} tweets with ruri, {len(qwen[1])} with qwen"
+    db.finish_run(conn, run_id, error=error)
+    return ruri, qwen
 
 
 def run_embed_images(conn: psycopg.Connection, data_dir: Path) -> int:
