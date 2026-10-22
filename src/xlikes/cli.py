@@ -52,7 +52,7 @@ def sync(conn, data_dir: Path) -> int:
 
 def query_encoders():
     """検索のクエリを埋め込む関数を返す。モデルは最初に使うときに読み込む。"""
-    from .embed import RURI, load_model, load_qwen
+    from .embed import RURI, TextOnly, load_model, load_qwen
 
     models = {}
 
@@ -63,7 +63,7 @@ def query_encoders():
 
     def qwen(text):
         if "qwen" not in models:
-            models["qwen"] = load_qwen()
+            models["qwen"] = TextOnly(load_qwen())
         return models["qwen"].encode([text])[0]
 
     return ruri, qwen

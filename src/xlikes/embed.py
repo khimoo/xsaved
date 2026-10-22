@@ -162,6 +162,21 @@ def load_qwen():
     return load_model(QWEN, model_kwargs={"dtype": torch.bfloat16})
 
 
+class TextOnly:
+    """渡した文字列を、常にテキストとして埋め込む。
+
+    sentence-transformers は、画像や動画も扱うモデルでは、空白のない URL だけの文字列を、拡張子や
+    ドメイン（youtu.be など）から画像や動画とみなし、取得して埋め込もうとする。本文が URL だけの
+    ツイートもテキストとして扱うため、{"text": ...} の形で渡す。普通の文字列では結果は変わらない。
+    """
+
+    def __init__(self, model):
+        self.model = model
+
+    def encode(self, texts, **kwargs):
+        return self.model.encode([{"text": text} for text in texts], **kwargs)
+
+
 def free_gpu() -> None:
     import gc
 
@@ -196,7 +211,7 @@ def run_embed_text(conn: psycopg.Connection) -> tuple[tuple[int, list[int]], tup
         free_gpu()
         model = load_qwen()
         qwen = embed_tweets(conn, "tweet_qwen", label(QWEN), qwen_inputs,
-                            length_aware(model, ((512, 8),), torch.OutOfMemoryError), batch_size=8)
+                            length_aware(TextOnly(model), ((512, 8),), torch.OutOfMemoryError), batch_size=8)
         model = None
         free_gpu()
     except BaseException as e:
