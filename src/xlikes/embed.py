@@ -9,7 +9,6 @@ from pathlib import Path
 import psycopg
 
 from . import db
-from .ingest import load_chains
 
 RURI = ("cl-nagoya/ruri-v3-310m", "18b60fb8c2b9df296fb4212bb7d23ef94e579cd3")
 QWEN = ("Qwen/Qwen3-VL-Embedding-2B", "9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda")
@@ -38,11 +37,13 @@ def input_hash(*parts: str) -> str:
 
 
 def tweet_inputs(conn: psycopg.Connection) -> tuple[dict[int, str], dict[int, str]]:
-    """いいねしたツイートごとの、ruri と Qwen3-VL-Embedding の本文の入力を返す。"""
-    contents, chains = load_chains(conn)
+    """いいねしたツイートごとの、ruri と Qwen3-VL-Embedding の本文の入力を返す。
+
+    どちらも本文、引用の連鎖の本文、画像の OCR の文字を続けたもの（search_text）で、本文が先に来る。
+    """
     search_texts = dict(conn.execute("SELECT id, search_text FROM tweets WHERE liked").fetchall())
-    ruri = {t: RURI_DOCUMENT_PREFIX + search_texts[t] for t in chains}
-    qwen = {t: "\n".join(contents[c] for c in chain if contents[c])[:QWEN_TEXT_LIMIT] for t, chain in chains.items()}
+    ruri = {t: RURI_DOCUMENT_PREFIX + text for t, text in search_texts.items()}
+    qwen = {t: text[:QWEN_TEXT_LIMIT] for t, text in search_texts.items()}
     return ruri, qwen
 
 

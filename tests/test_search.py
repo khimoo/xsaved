@@ -80,8 +80,8 @@ def test_embeddings_are_recomputed_only_when_input_changes(conn, data_dir, write
     run_ocr(conn, data_dir, lambda path: "読めた文字", engine="fake")
     ruri, qwen = tweet_inputs(conn)
     assert embed_tweets(conn, "tweet_ruri", "ruri", ruri, encode) == (2, [])
-    # Qwen の本文の入力には OCR の文字を入れない。
-    assert "読めた文字" not in qwen[M]
+    # Qwen の本文の入力にも OCR の文字が入る。
+    assert "読めた文字" in qwen[M]
 
 
 def test_tweets_without_a_vector_are_reported_and_retried(conn, data_dir, write_meta, write_media):
