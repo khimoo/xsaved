@@ -1,6 +1,9 @@
+import fcntl
 import gc
 import hashlib
-from collections.abc import Callable, Sequence
+import sys
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 
 import psycopg
@@ -148,6 +151,25 @@ def length_aware(model, limits: tuple[tuple[int, int], ...],
                 vectors[index] = vector
         return vectors
     return encode
+
+
+@contextmanager
+def gpu_lock(path: str | None) -> Iterator[None]:
+    """path のファイルに排他ロックを取り、GPU を使う計算を、ほかの実行と順番にする。
+
+    ほかのユーザーの実行や、手で始めた実行と同時にモデルを VRAM に載せると、どちらかが足りなくなる。
+    ロックファイルは読み取りで開くので、ほかのユーザーが作ったファイルでも使える。path が None なら何もしない。
+    """
+    if path is None:
+        yield
+        return
+    with open(path) as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(f"waiting for the GPU lock {path}", file=sys.stderr, flush=True)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
 
 
 def load_model(model: tuple[str, str], **kwargs):

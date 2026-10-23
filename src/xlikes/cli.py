@@ -133,12 +133,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"read {run_ocr(conn, data_dir, rapidocr_reader(), limit=args.limit)} images")
             return 0
         if args.command == "embed":
-            from .embed import run_embed_images, run_embed_text
+            from .embed import gpu_lock, run_embed_images, run_embed_text
 
-            if args.target == "images":
-                print(f"embedded {run_embed_images(conn, data_dir)} images")
-                return 0
-            (ruri_done, ruri_failed), (qwen_done, qwen_failed) = run_embed_text(conn)
+            with gpu_lock(os.environ.get("XLIKES_GPU_LOCK")):
+                if args.target == "images":
+                    print(f"embedded {run_embed_images(conn, data_dir)} images")
+                    return 0
+                (ruri_done, ruri_failed), (qwen_done, qwen_failed) = run_embed_text(conn)
             print(f"embedded {ruri_done} tweets with ruri, {qwen_done} with qwen")
             for name, failed in (("ruri", ruri_failed), ("qwen", qwen_failed)):
                 if failed:

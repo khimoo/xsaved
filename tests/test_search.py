@@ -2,6 +2,7 @@ from xlikes.embed import (
     RURI_DOCUMENT_PREFIX,
     embed_images,
     embed_tweets,
+    gpu_lock,
     length_aware,
     truncate_tokens,
     tweet_inputs,
@@ -189,3 +190,25 @@ def test_truncate_tokens_cuts_at_a_token_boundary():
     inputs = {1: "abcdef", 2: "ab", 3: "ab😀cd"}
     # 特殊トークンの 2 を除いて 3 トークンまで残す。絵文字は途中で切らず、丸ごと捨てる。
     assert truncate_tokens(Tokenizer(), inputs, 5) == {1: "abc", 2: "ab", 3: "ab"}
+
+
+def test_gpu_lock_waits_for_the_holder(tmp_path):
+    import fcntl
+    import threading
+
+    path = tmp_path / "gpu.lock"
+    path.touch()
+    acquired = threading.Event()
+
+    def other_run():
+        with gpu_lock(str(path)):
+            acquired.set()
+
+    with open(path) as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        thread = threading.Thread(target=other_run)
+        thread.start()
+        # 先に取った側が持っている間は、待ち続ける。
+        assert not acquired.wait(0.5)
+    thread.join(5)
+    assert acquired.is_set()

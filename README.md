@@ -11,6 +11,7 @@ X でいいねしたツイートを、本文、画像、動画、引用元ごと
 - `XLIKES_X_USER`：いいね欄を取得する X のユーザー名。
 - `XLIKES_COOKIES_FROM_BROWSER`：X のログイン状態を読むブラウザ。既定は `firefox`。
 - `XLIKES_GALLERY_DL`：gallery-dl の実行ファイル。既定は PATH の `gallery-dl`。
+- `XLIKES_GPU_LOCK`：`xlikes embed` が排他ロックを取るファイル。設定すると、同じファイルを指すほかの `xlikes embed` と順番に GPU を使う。ファイルは読み取りで開くので、あらかじめ作っておく。設定しなければロックを取らない。検索はロックを取らない。
 
 ```
 python -m xlikes migrate               スキーマを適用する
