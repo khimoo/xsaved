@@ -97,6 +97,9 @@ def main(argv: list[str] | None = None) -> int:
     similar_parser.add_argument("tweet_id", type=int)
     similar_parser.add_argument("--mode", choices=SIMILAR_MODES, default="rrf")
     similar_parser.add_argument("--limit", type=int, default=20)
+    serve_parser = commands.add_parser("serve", help="serve the search UI over HTTP")
+    serve_parser.add_argument("--host", default="127.0.0.1")
+    serve_parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args(argv)
 
     with db.connect() as conn:
@@ -115,6 +118,11 @@ def main(argv: list[str] | None = None) -> int:
             print("\n".join(describe(conn, found)))
             return 0
         data_dir = Path(env("XLIKES_DATA_DIR"))
+        if args.command == "serve":
+            from .web import serve
+
+            serve(conn, data_dir, args.host, args.port, *query_encoders())
+            return 0
         if args.command == "fetch":
             if args.target == "likes":
                 return 0 if fetch_likes(conn, data_dir, env("XLIKES_X_USER")) == 0 else 1
