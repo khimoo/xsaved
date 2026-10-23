@@ -39,7 +39,7 @@ def setup_tweets(conn, data_dir, write_meta, write_media):
 
 def embed_all(conn, data_dir):
     ruri, qwen = tweet_inputs(conn)
-    order = {L: 0, M: 1, N: 2}
+    order = {L: 0, M: 1, N: 2, Q: 3}
     # 入力の順は決まっていないので、入力の文字列からツイートを引いて軸を決める。
     ruri_vectors = {text: axis(order[t], 768) for t, text in ruri.items()}
     qwen_vectors = {text: axis(order[t], 2048) for t, text in qwen.items()}
@@ -73,15 +73,17 @@ def test_embeddings_are_recomputed_only_when_input_changes(conn, data_dir, write
         return [axis(0, 768) for _ in texts]
 
     ruri, _ = tweet_inputs(conn)
-    assert embed_tweets(conn, "tweet_ruri", "ruri", ruri, encode) == (3, [])
+    # 引用元 Q も、いいねしたツイートと別に自分のベクトルを持つ。
+    assert embed_tweets(conn, "tweet_ruri", "ruri", ruri, encode) == (4, [])
     assert embed_tweets(conn, "tweet_ruri", "ruri", ruri, encode) == (0, [])
     assert all(text.startswith(RURI_DOCUMENT_PREFIX) for text in encoded)
 
     run_ocr(conn, data_dir, lambda path: "読めた文字", engine="fake")
     ruri, qwen = tweet_inputs(conn)
+    # 画像を持つ L と Q だけ入力が変わる。
     assert embed_tweets(conn, "tweet_ruri", "ruri", ruri, encode) == (2, [])
-    # Qwen の本文の入力にも OCR の文字が入る。
-    assert "読めた文字" in qwen[M]
+    assert qwen[Q] == "便利な道具\n読めた文字"
+    assert qwen[M] == "これ便利"
 
 
 def test_tweets_without_a_vector_are_reported_and_retried(conn, data_dir, write_meta, write_media):
@@ -91,7 +93,7 @@ def test_tweets_without_a_vector_are_reported_and_retried(conn, data_dir, write_
     def encode(texts):
         return [None if text == ruri[N] else axis(0, 768) for text in texts]
 
-    assert embed_tweets(conn, "tweet_ruri", "ruri", ruri, encode) == (2, [N])
+    assert embed_tweets(conn, "tweet_ruri", "ruri", ruri, encode) == (3, [N])
     assert embed_tweets(conn, "tweet_ruri", "ruri", ruri, lambda texts: [axis(0, 768) for _ in texts]) == (1, [])
 
 
@@ -123,6 +125,8 @@ def test_search_modes(conn, data_dir, write_meta, write_media):
 
     # 引用元 Q の画像が当たると、Q を引用している M の順位になる。
     assert search(conn, "道具", "qwen3vl-image", ruri_query, qwen_query)[0] == M
+    # 引用元 Q の本文が当たったときも、M の順位になる。
+    assert search(conn, "道具", "ruri", lambda text: near(3, 768), qwen_query)[0] == M
     assert search(conn, "q", "ruri", ruri_query, qwen_query)[0] == M
     assert search(conn, "スクリーンショット", "fulltext", ruri_query, qwen_query) == [M]
     assert search(conn, "スクリーンショット", "rrf", ruri_query, qwen_query)[0] == M
@@ -212,3 +216,17 @@ def test_gpu_lock_waits_for_the_holder(tmp_path):
         assert not acquired.wait(0.5)
     thread.join(5)
     assert acquired.is_set()
+
+
+def test_text_vectors_are_removed_when_the_input_disappears(conn, data_dir, write_meta, write_media):
+    write_meta("likes", L, content="", count=1)
+    write_meta("likes", M, content="本文")
+    write_media(L, 1, b"photo")
+    ingest(conn, data_dir)
+    ruri, _ = tweet_inputs(conn)
+    # 本文も OCR の文字もないツイートは入力にしない。
+    assert set(ruri) == {M}
+
+    embed_tweets(conn, "tweet_ruri", "ruri", {L: "x", M: "y"}, lambda texts: [axis(0, 768) for _ in texts])
+    embed_tweets(conn, "tweet_ruri", "ruri", ruri, lambda texts: [axis(0, 768) for _ in texts])
+    assert [t for (t,) in conn.execute("SELECT tweet_id FROM tweet_ruri")] == [M]

@@ -37,13 +37,28 @@ def input_hash(*parts: str) -> str:
 
 
 def tweet_inputs(conn: psycopg.Connection) -> tuple[dict[int, str], dict[int, str]]:
-    """いいねしたツイートごとの、ruri と Qwen3-VL-Embedding の本文の入力を返す。
+    """ツイートごとの、ruri と Qwen3-VL-Embedding の本文の入力を返す。
 
-    どちらも本文、引用の連鎖の本文、画像の OCR の文字を続けたもの（search_text）で、本文が先に来る。
+    いいねしたツイートも引用元も、そのツイート自身の本文と、自分の画像の OCR の文字だけを入力にする。
+    連鎖をつながないので、長い引用元にいいねしたツイートの本文が埋もれない。検索で当たったツイートは、
+    それを連鎖に持つ、いいねしたツイートとして結果に出す（search.py）。本文も OCR の文字もないツイートは
+    除く。空の入力からは全件が同じベクトルになり、どの検索でも同じ順位にまとまって並ぶからである。
     """
-    search_texts = dict(conn.execute("SELECT id, search_text FROM tweets WHERE liked").fetchall())
-    ruri = {t: RURI_DOCUMENT_PREFIX + text for t, text in search_texts.items()}
-    qwen = {t: text[:QWEN_TEXT_LIMIT] for t, text in search_texts.items()}
+    texts = {}
+    for tweet_id, content, ocr in conn.execute(
+        """
+        SELECT t.id, coalesce(t.metadata->>'content', ''),
+               coalesce(string_agg(i.ocr_text, E'\\n' ORDER BY m.num) FILTER (WHERE i.ocr_text <> ''), '')
+        FROM tweets t
+        LEFT JOIN media m ON m.tweet_id = t.id AND m.kind = 'photo'
+        LEFT JOIN images i ON i.sha256 = m.sha256
+        GROUP BY t.id
+        """
+    ):
+        if text := "\n".join(part for part in (content, ocr) if part):
+            texts[tweet_id] = text
+    ruri = {t: RURI_DOCUMENT_PREFIX + text for t, text in texts.items()}
+    qwen = {t: text[:QWEN_TEXT_LIMIT] for t, text in texts.items()}
     return ruri, qwen
 
 
@@ -67,6 +82,9 @@ def truncate_tokens(tokenizer, inputs: dict[int, str], limit: int) -> dict[int, 
 def embed_tweets(conn: psycopg.Connection, table: str, model_label: str, inputs: dict[int, str],
                  encode: Encoder, batch_size: int = 32) -> tuple[int, list[int]]:
     """入力が変わったツイートを埋め込み、計算できた件数と、ベクトルが None だったツイートを返す。"""
+    # 下の INSERT は入力のあるツイートしか更新しないので、入力がなくなったツイートのベクトルをここで消す。
+    # 残すと、本文がなくなったツイートや連鎖から外れたツイートが、古いベクトルで検索に出続ける。
+    conn.execute(f"DELETE FROM {table} WHERE NOT (tweet_id = ANY(%s))", (list(inputs),))
     stored = dict(conn.execute(f"SELECT tweet_id, input_hash FROM {table}").fetchall())
     todo = [(t, text, input_hash(model_label, text)) for t, text in inputs.items()]
     todo = [item for item in todo if stored.get(item[0]) != item[2]]

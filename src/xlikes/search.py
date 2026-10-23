@@ -21,45 +21,53 @@ def rrf(lists: list[list[int]], k: int = K) -> list[int]:
     return sorted(scores, key=lambda t: (-scores[t], t))
 
 
-def nearest_tweets(conn: psycopg.Connection, table: str, vector: str, exclude: int = 0) -> list[int]:
-    rows = conn.execute(
-        f"SELECT tweet_id FROM {table} WHERE tweet_id <> %s ORDER BY embedding <=> %s::vector, tweet_id LIMIT %s",
-        (exclude, vector, CANDIDATES),
-    )
-    return [tweet_id for (tweet_id,) in rows]
-
-
-def image_owners(conn: psycopg.Connection) -> dict[str, list[int]]:
-    """画像の sha256 ごとに、その画像を自身か引用の連鎖に持つ、いいねしたツイートを返す。"""
-    _, chains = load_chains(conn)
-    liked_by_member: dict[int, list[int]] = {}
+def chain_owners(chains: dict[int, list[int]]) -> dict[int, list[int]]:
+    """ツイートごとに、そのツイートを自身か引用の連鎖に持つ、いいねしたツイートを返す。"""
+    owners: dict[int, list[int]] = {}
     for liked, chain in chains.items():
         for member in chain:
-            liked_by_member.setdefault(member, []).append(liked)
+            owners.setdefault(member, []).append(liked)
+    return owners
+
+
+def image_owners(conn: psycopg.Connection, by_tweet: dict[int, list[int]]) -> dict[str, list[int]]:
+    """画像の sha256 ごとに、その画像を自身か引用の連鎖に持つ、いいねしたツイートを返す。"""
     owners: dict[str, list[int]] = {}
     for tweet_id, sha256 in conn.execute(
         "SELECT tweet_id, sha256 FROM media WHERE kind = 'photo' ORDER BY tweet_id, num"
     ):
-        for liked in liked_by_member.get(tweet_id, []):
+        for liked in by_tweet.get(tweet_id, []):
             if liked not in owners.setdefault(sha256, []):
                 owners[sha256].append(liked)
     return owners
 
 
-def nearest_image_tweets(conn: psycopg.Connection, vectors: list[str], exclude: int = 0) -> list[int]:
-    owners = image_owners(conn)
-    # ツイートの順位は、そのツイートの画像のうち最も近いものの順位で決める。
+def rank_owners(conn: psycopg.Connection, sql: str, vectors: list[str], owners: dict, exclude: int) -> list[int]:
+    """vectors に近い順に並べたツイートか画像を、それを持ついいねしたツイートの順位に置き換える。
+
+    いいねしたツイートの順位は、持っているもののうち最も近いものの順位で決める。
+    """
     best: dict[int, int] = {}
     for vector in vectors:
-        rows = conn.execute(
-            "SELECT sha256 FROM image_qwen ORDER BY embedding <=> %s::vector, sha256 LIMIT %s",
-            (vector, CANDIDATES),
-        )
-        for rank, (sha256,) in enumerate(rows, start=1):
-            for tweet_id in owners.get(sha256, []):
-                if tweet_id != exclude and rank < best.get(tweet_id, math.inf):
-                    best[tweet_id] = rank
+        for rank, (key,) in enumerate(conn.execute(sql, (vector, CANDIDATES)), start=1):
+            for liked in owners.get(key, []):
+                if liked != exclude and rank < best.get(liked, math.inf):
+                    best[liked] = rank
     return sorted(best, key=lambda t: (best[t], t))
+
+
+def nearest_tweets(conn: psycopg.Connection, table: str, vectors: list[str], owners: dict[int, list[int]],
+                   exclude: int = 0) -> list[int]:
+    # 本文のベクトルはいいねしたツイートと引用元のそれぞれにあるので、当たったツイートを連鎖に持つ
+    # いいねしたツイートを結果にする。
+    sql = f"SELECT tweet_id FROM {table} ORDER BY embedding <=> %s::vector, tweet_id LIMIT %s"
+    return rank_owners(conn, sql, vectors, owners, exclude)
+
+
+def nearest_image_tweets(conn: psycopg.Connection, vectors: list[str], owners: dict[str, list[int]],
+                         exclude: int = 0) -> list[int]:
+    sql = "SELECT sha256 FROM image_qwen ORDER BY embedding <=> %s::vector, sha256 LIMIT %s"
+    return rank_owners(conn, sql, vectors, owners, exclude)
 
 
 def fulltext(conn: psycopg.Connection, query: str) -> list[int]:
@@ -77,37 +85,41 @@ def fulltext(conn: psycopg.Connection, query: str) -> list[int]:
 def search(conn: psycopg.Connection, query: str, mode: str,
            encode_ruri: Callable[[str], list[float]], encode_qwen: Callable[[str], list[float]]) -> list[int]:
     lists = []
+    owners = chain_owners(load_chains(conn)[1]) if mode != "fulltext" else {}
     if mode in ("rrf", "ruri"):
-        lists.append(nearest_tweets(conn, "tweet_ruri", vector_literal(encode_ruri(RURI_QUERY_PREFIX + query))))
+        ruri = vector_literal(encode_ruri(RURI_QUERY_PREFIX + query))
+        lists.append(nearest_tweets(conn, "tweet_ruri", [ruri], owners))
     if mode in ("rrf", "qwen3vl-text", "qwen3vl-image"):
         qwen = vector_literal(encode_qwen(query))
         if mode in ("rrf", "qwen3vl-text"):
-            lists.append(nearest_tweets(conn, "tweet_qwen", qwen))
+            lists.append(nearest_tweets(conn, "tweet_qwen", [qwen], owners))
         if mode in ("rrf", "qwen3vl-image"):
-            lists.append(nearest_image_tweets(conn, [qwen]))
+            lists.append(nearest_image_tweets(conn, [qwen], image_owners(conn, owners)))
     if mode in ("rrf", "fulltext"):
         lists.append(fulltext(conn, query))
     return rrf(lists)
 
 
-def stored_vector(conn: psycopg.Connection, table: str, tweet_id: int) -> str | None:
-    row = conn.execute(f"SELECT embedding::text FROM {table} WHERE tweet_id = %s", (tweet_id,)).fetchone()
-    return row[0] if row else None
-
-
 def similar(conn: psycopg.Connection, tweet_id: int, mode: str) -> list[int]:
+    """tweet_id とその引用の連鎖の、どれかの本文や画像に近いものを持つ、いいねしたツイートを返す。"""
+    _, chains = load_chains(conn)
+    owners = chain_owners(chains)
+    members = chains.get(tweet_id, [tweet_id])
     lists = []
     for table, table_mode in (("tweet_ruri", "ruri"), ("tweet_qwen", "qwen3vl-text")):
-        if mode in ("rrf", table_mode) and (vector := stored_vector(conn, table, tweet_id)) is not None:
-            lists.append(nearest_tweets(conn, table, vector, exclude=tweet_id))
+        if mode in ("rrf", table_mode):
+            vectors = [v for (v,) in conn.execute(
+                f"SELECT embedding::text FROM {table} WHERE tweet_id = ANY(%s)", (members,))]
+            if vectors:
+                lists.append(nearest_tweets(conn, table, vectors, owners, exclude=tweet_id))
     if mode in ("rrf", "qwen3vl-image"):
         vectors = [v for (v,) in conn.execute(
             "SELECT q.embedding::text FROM media m JOIN image_qwen q USING (sha256)"
-            " WHERE m.tweet_id = %s AND m.kind = 'photo' ORDER BY m.num",
-            (tweet_id,),
+            " WHERE m.tweet_id = ANY(%s) AND m.kind = 'photo' ORDER BY m.tweet_id, m.num",
+            (members,),
         )]
         if vectors:
-            lists.append(nearest_image_tweets(conn, vectors, exclude=tweet_id))
+            lists.append(nearest_image_tweets(conn, vectors, image_owners(conn, owners), exclude=tweet_id))
     return rrf(lists)
 
 
