@@ -9,16 +9,26 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 import psycopg
 
-from .search import SEARCH_MODES, SIMILAR_MODES, search, similar
+from .search import search, similar
 
-LIMIT = 30
+LIMIT = 20
+# 検索方法ごとに独立した列で見せる。RRF で一本にまとめると、一つの方法だけが見つけたツイート
+# （本文のない画像など）が上位に出ないので、Web UI では合算しない。
+COLUMNS = (
+    ("ruri", "ruri（本文と画像の文字）"),
+    ("qwen3vl-text", "Qwen（本文）"),
+    ("qwen3vl-image", "Qwen（画像）"),
+    ("fulltext", "全文検索"),
+)
 # 引用の連鎖を辿る深さの上限。quotes に輪ができていても止まるようにする。
 MAX_DEPTH = 10
 
 STYLE = """
-body { font-family: sans-serif; max-width: 46rem; margin: 0 auto; padding: 1rem; line-height: 1.5; }
-form { display: flex; gap: .5rem; flex-wrap: wrap; margin-bottom: 1rem; }
+body { font-family: sans-serif; margin: 0 auto; padding: 1rem; line-height: 1.5; }
+form { display: flex; gap: .5rem; max-width: 46rem; margin-bottom: 1rem; }
 input[name=q] { flex: 1; min-width: 12rem; padding: .4rem; font-size: 1rem; }
+.columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr)); gap: 1.5rem; align-items: start; }
+h2 { font-size: 1rem; margin: 0; border-bottom: 2px solid #888; }
 article { border-bottom: 1px solid #ccc; padding: .8rem 0; }
 blockquote { border-left: 3px solid #ccc; margin: .5rem 0; padding-left: .8rem; }
 .media { display: grid; grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr)); gap: .3rem; }
@@ -78,42 +88,42 @@ def render_tweet(tweet: dict) -> str:
             f'<p>{e(tweet["content"])}</p>' + (f'<div class="media">{items}</div>' if items else ""))
 
 
-def render_card(chain: list[dict], mode: str) -> str:
+def render_card(chain: list[dict]) -> str:
     liked, *quoted = chain
-    similar_mode = mode if mode in SIMILAR_MODES else "rrf"
-    link = "/?" + urlencode({"similar": liked["id"], "mode": similar_mode})
+    link = "/?" + urlencode({"similar": liked["id"]})
     quotes = "".join(f"<blockquote>{render_tweet(t)}</blockquote>" for t in quoted)
     return f'<article>{render_tweet(liked)}{quotes}<a href="{link}">似たツイート</a></article>'
+
+
+def render_column(conn: psycopg.Connection, title: str, find: Callable[[], list[int]]) -> str:
+    # 一つの方法が失敗しても（夜間の処理と重なった GPU のメモリ不足など）、ほかの列は表示する。
+    try:
+        found = find()[:LIMIT]
+        cards = "".join(render_card(chain) for chain in load_cards(conn, found)) or "<p>見つかりませんでした。</p>"
+    except Exception as e:
+        cards = f"<p>検索に失敗しました: {html.escape(f'{type(e).__name__}: {e}')}</p>"
+    return f"<section><h2>{html.escape(title)}</h2>{cards}</section>"
 
 
 def render_page(conn: psycopg.Connection, params: dict[str, str],
                 encode_ruri: Callable[[str], list[float]], encode_qwen: Callable[[str], list[float]]) -> str:
     query = params.get("q", "").strip()
-    mode = params.get("mode", "rrf")
-    if mode not in SEARCH_MODES:
-        mode = "rrf"
-    heading, body = "", ""
-    try:
-        if params.get("similar", "").isdigit():
-            source = int(params["similar"])
-            found = similar(conn, source, mode if mode in SIMILAR_MODES else "rrf")[:LIMIT]
-            heading = "".join(f"<h2>似たツイート</h2><article>{render_tweet(c[0])}</article>"
-                              for c in load_cards(conn, [source]))
-        elif query:
-            found = search(conn, query, mode, encode_ruri, encode_qwen)[:LIMIT]
-        else:
-            found = []
-        body = "".join(render_card(chain, mode) for chain in load_cards(conn, found))
-        if (query or heading) and not found:
-            body = "<p>見つかりませんでした。</p>"
-    except Exception as e:  # 検索の失敗は画面に出し、サーバーは止めない。
-        conn.rollback()
-        body = f"<p>検索に失敗しました: {html.escape(f'{type(e).__name__}: {e}')}</p>"
-    options = "".join(f'<option{" selected" if m == mode else ""}>{m}</option>' for m in SEARCH_MODES)
+    heading, columns = "", ""
+    if params.get("similar", "").isdigit():
+        source = int(params["similar"])
+        heading = "".join(f"<h2>似たツイート</h2><article>{render_tweet(c[0])}</article>"
+                          for c in load_cards(conn, [source]))
+        # 全文検索は、起点にする文字列がないので使わない。
+        columns = "".join(render_column(conn, title, lambda mode=mode: similar(conn, source, mode))
+                          for mode, title in COLUMNS if mode != "fulltext")
+    elif query:
+        columns = "".join(
+            render_column(conn, title, lambda mode=mode: search(conn, query, mode, encode_ruri, encode_qwen))
+            for mode, title in COLUMNS)
     return (f'<!doctype html><html lang="ja"><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width, initial-scale=1"><title>X のいいね</title>'
             f"<style>{STYLE}</style><form><input name=q value=\"{html.escape(query)}\" placeholder=\"検索\">"
-            f"<select name=mode>{options}</select><button>検索</button></form>{heading}{body}</html>")
+            f"<button>検索</button></form>{heading}<div class=columns>{columns}</div></html>")
 
 
 def serve(conn: psycopg.Connection, data_dir: Path, host: str, port: int,

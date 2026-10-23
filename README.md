@@ -27,7 +27,7 @@ python -m xlikes embed text            本文の埋め込みを、ないもの�
 python -m xlikes embed images          画像の埋め込みを同じように計算する（GPU）
 python -m xlikes search <文章>          いいねしたツイートを検索する。--mode で rrf（既定）、ruri、qwen3vl-text、qwen3vl-image、fulltext を選ぶ
 python -m xlikes similar <ID>          保存したツイートに似た、いいねしたツイートを探す
-python -m xlikes serve                 検索と似たツイートの検索を、ブラウザから使う Web UI を http://127.0.0.1:8765/ で開く（--port で変える）
+python -m xlikes serve                 検索と似たツイートの検索を、ブラウザから使う Web UI を http://127.0.0.1:8765/ で開く（--port で変える）。結果は検索方法ごとの列に並ぶ
 ```
 
 `ocr`、`embed`、`search`、`serve` は、`ml` の追加の依存（ROCm 版の torch、sentence-transformers、RapidOCR）を使う。uv が取得する Python と wheel を動かすため、FHS 環境の中で実行する。
