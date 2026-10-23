@@ -15,8 +15,8 @@ LIMIT = 20
 # 検索方法ごとに独立した列で見せる。RRF で一本にまとめると、一つの方法だけが見つけたツイート
 # （本文のない画像など）が上位に出ないので、Web UI では合算しない。
 COLUMNS = (
-    ("ruri", "ruri（本文と画像の文字）"),
-    ("qwen3vl-text", "Qwen（本文）"),
+    ("ruri", "ruri（本文とOCR）"),
+    ("qwen3vl-text", "Qwen（本文とOCR）"),
     ("qwen3vl-image", "Qwen（画像）"),
     ("fulltext", "全文検索"),
 )
