@@ -109,6 +109,40 @@ def fetch_quotes(conn: psycopg.Connection, data_dir: Path) -> tuple[list[int], b
     return [t for t in settled if t not in fetched], stopped
 
 
+def replies_to_fetch(conn: psycopg.Connection, data_dir: Path) -> list[int]:
+    """いいねしたツイートと登録済みの返信先のうち、返信先がまだないものの、返信先の ID を返す。"""
+    # 登録前に中断した分は、メタデータが書き出されていれば取り直さない。
+    written = set()
+    for path in (data_dir / "meta" / "replies").glob("*.json"):
+        parsed = parse_name(path.stem)
+        if parsed is not None and parsed[1] == 0:
+            written.add(parsed[0])
+    rows = conn.execute(
+        """
+        SELECT DISTINCT (t.metadata->>'reply_id')::bigint FROM tweets t
+        WHERE (t.liked OR EXISTS (SELECT 1 FROM replies r WHERE r.replied_id = t.id))
+          AND coalesce((t.metadata->>'reply_id')::bigint, 0) > 0
+          AND NOT EXISTS (SELECT 1 FROM tweets p WHERE p.id = (t.metadata->>'reply_id')::bigint)
+          AND NOT EXISTS (SELECT 1 FROM reply_fetches f WHERE f.tweet_id = (t.metadata->>'reply_id')::bigint)
+        ORDER BY 1
+        """
+    )
+    return [tweet_id for (tweet_id,) in rows if tweet_id not in written]
+
+
+def fetch_replies(conn: psycopg.Connection, data_dir: Path) -> tuple[list[int], list[int], bool]:
+    """返信先を一段だけ取得する。取得した返信先がさらに返信なら、登録してからもう一度呼ぶ。"""
+    run_id = db.start_run(conn, "fetch-replies")
+    tweet_ids = replies_to_fetch(conn, data_dir)
+    if tweet_ids:
+        run_gallery_dl(data_dir, "replies", [f"https://x.com/i/status/{t}" for t in tweet_ids])
+    fetched = {t for t in tweet_ids if (data_dir / "meta" / "replies" / f"{t}_0.json").exists()}
+    settled, stopped = settle(tweet_ids, fetched)
+    record_fetches(conn, "reply_fetches", settled, fetched)
+    db.finish_run(conn, run_id, error="gallery-dl stopped partway" if stopped else None)
+    return tweet_ids, [t for t in settled if t not in fetched], stopped
+
+
 def read_likejs(paths: list[Path]) -> list[int]:
     tweet_ids = []
     for path in paths:

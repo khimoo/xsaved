@@ -54,11 +54,11 @@ def data_dir(tmp_path, monkeypatch):
 
 @pytest.fixture
 def write_meta(data_dir):
-    def write(source, tweet_id, quote_id=0, content="", count=0, mtime=None):
+    def write(source, tweet_id, quote_id=0, content="", count=0, mtime=None, reply_id=0):
         directory = data_dir / "meta" / source
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / f"{tweet_id}_{quote_id}.json"
-        meta = {"tweet_id": tweet_id, "quote_id": quote_id, "content": content, "count": count,
+        meta = {"tweet_id": tweet_id, "quote_id": quote_id, "reply_id": reply_id, "content": content, "count": count,
                 "author": {"id": 1, "name": "author", "nick": "Author"}}
         path.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
         if mtime is not None:

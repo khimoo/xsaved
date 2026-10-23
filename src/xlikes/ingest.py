@@ -11,8 +11,8 @@ from psycopg.types.json import Jsonb
 from . import db
 
 MEDIA_KINDS = {"jpg": "photo", "jpeg": "photo", "png": "photo", "webp": "photo", "mp4": "video"}
-SOURCES = ("likes", "likejs", "quotes")
-# quotes は引用元を取得し直したもので、quote_id が 0 の JSON は引用元そのものを表す。
+SOURCES = ("likes", "likejs", "quotes", "replies")
+# quotes は引用元を、replies は返信先を取得したもので、quote_id が 0 の JSON はそのツイートそのものを表す。
 LIKED_SOURCES = ("likes", "likejs")
 
 
@@ -85,10 +85,15 @@ def register_tweets(conn: psycopg.Connection, occurrences: list[Occurrence]) -> 
             relations[(occurrence.quote_id, occurrence.tweet_id)] = occurrence.mtime
     pending = sorted(relations, key=relations.get)
     existing = {tweet_id for (tweet_id,) in conn.execute("SELECT id FROM tweets")}
-    # いいねしたツイートから辿れない引用元を登録しないよう、引用する側が登録済みの関係だけを、連鎖の先へ向かって繰り返し登録する。
+    # 返信先はファイル名ではなく、返信する側のメタデータの reply_id でわかる。
+    reply_of = {tweet_id: int(o.meta.get("reply_id") or 0) for tweet_id, o in latest.items()}
+    linked: set[int] = set()
+    # いいねしたツイートから辿れないツイートを登録しないよう、登録済みのツイートから引用元と返信先へ向かって
+    # 繰り返し登録する。返信先が引用しているツイートも、返信先を登録したあとの周回で登録される。
     while True:
         ready = [(parent, child) for parent, child in pending if parent in existing]
-        if not ready:
+        answered = [(t, reply_of[t]) for t in existing - linked if reply_of.get(t) in latest and reply_of[t] != t]
+        if not ready and not answered:
             break
         for parent, child in ready:
             upsert_tweet(conn, latest[child].meta, liked=False)
@@ -98,6 +103,15 @@ def register_tweets(conn: psycopg.Connection, occurrences: list[Occurrence]) -> 
                 (parent, child),
             )
             existing.add(child)
+        for child, parent in answered:
+            upsert_tweet(conn, latest[parent].meta, liked=False)
+            conn.execute(
+                "INSERT INTO replies (replying_id, replied_id) VALUES (%s, %s)"
+                " ON CONFLICT (replying_id) DO UPDATE SET replied_id = EXCLUDED.replied_id",
+                (child, parent),
+            )
+            existing.add(parent)
+            linked.add(child)
         done = set(ready)
         pending = [relation for relation in pending if relation not in done]
 
@@ -156,7 +170,10 @@ def sync_media(conn: psycopg.Connection, data_dir: Path) -> None:
 
 
 def load_chains(conn: psycopg.Connection) -> tuple[dict[int, str], dict[int, list[int]]]:
-    """全ツイートの本文と、いいねしたツイートごとの引用の連鎖（自身を先頭に、近い順）を返す。"""
+    """全ツイートの本文と、いいねしたツイートごとの連鎖を返す。
+
+    連鎖は、いいねしたツイートとその引用の連鎖、続いて返信先（近い順にルートまで）とそれぞれの引用の連鎖である。
+    """
     contents = {}
     liked = []
     for tweet_id, is_liked, content in conn.execute("SELECT id, liked, metadata->>'content' FROM tweets"):
@@ -164,11 +181,18 @@ def load_chains(conn: psycopg.Connection) -> tuple[dict[int, str], dict[int, lis
         if is_liked:
             liked.append(tweet_id)
     quotes = dict(conn.execute("SELECT quoting_id, quoted_id FROM quotes").fetchall())
+    replies = dict(conn.execute("SELECT replying_id, replied_id FROM replies").fetchall())
     chains = {}
     for tweet_id in liked:
-        chain = [tweet_id]
-        while chain[-1] in quotes and quotes[chain[-1]] not in chain and quotes[chain[-1]] in contents:
-            chain.append(quotes[chain[-1]])
+        chain = []
+        head = tweet_id
+        # 輪になった関係が登録されていても止まるよう、連鎖にすでにあるツイートでは辿るのをやめる。
+        while head in contents and head not in chain:
+            member = head
+            while member in contents and member not in chain:
+                chain.append(member)
+                member = quotes.get(member)
+            head = replies.get(head)
         chains[tweet_id] = chain
     return contents, chains
 

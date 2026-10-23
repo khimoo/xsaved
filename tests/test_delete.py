@@ -65,3 +65,18 @@ def test_delete_refuses_quoted_tweet(conn, data_dir, write_meta):
     assert cli.main(["delete", str(Q)]) == 1
     assert ids(conn) == {L, Q}
     assert (data_dir / "meta" / "likes" / f"{Q}_{L}.json").exists()
+
+
+def test_delete_removes_reply_parents_unless_another_like_needs_them(conn, data_dir, write_meta):
+    # A と B はどちらも P への返信で、P はルート R への返信。
+    A, B, P, R = (1_900_000_000_000_000_200 + i for i in range(4))
+    write_meta("likes", A, content="a", reply_id=P)
+    write_meta("likes", B, content="b", reply_id=P)
+    write_meta("replies", P, content="p", reply_id=R)
+    write_meta("replies", R, content="r")
+    ingest(conn, data_dir)
+
+    assert cli.main(["delete", str(A)]) == 0
+    assert {t for (t,) in conn.execute("SELECT id FROM tweets")} == {B, P, R}
+    assert cli.main(["delete", str(B)]) == 0
+    assert conn.execute("SELECT count(*) FROM tweets").fetchone() == (0,)

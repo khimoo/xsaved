@@ -22,6 +22,8 @@ COLUMNS = (
 )
 # 引用の連鎖を辿る深さの上限。quotes に輪ができていても止まるようにする。
 MAX_DEPTH = 10
+# 返信先はルートまで辿るので深さは制限しない。replies に輪ができていても再帰が止まるようにだけ上限を置く。
+REPLY_MAX_DEPTH = 10000
 
 STYLE = """
 body { font-family: sans-serif; margin: 0 auto; padding: 1rem; line-height: 1.5; }
@@ -31,6 +33,7 @@ input[name=q] { flex: 1; min-width: 12rem; padding: .4rem; font-size: 1rem; }
 h2 { font-size: 1rem; margin: 0; border-bottom: 2px solid #888; }
 article { border-bottom: 1px solid #ccc; padding: .8rem 0; }
 blockquote { border-left: 3px solid #ccc; margin: .5rem 0; padding-left: .8rem; }
+.thread { color: #555; border-left: 3px solid #9ab; margin-bottom: .5rem; padding-left: .8rem; }
 .media { display: grid; grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr)); gap: .3rem; }
 .media img, .media video { width: 100%; border-radius: .3rem; }
 header { color: #555; font-size: .9rem; }
@@ -46,34 +49,55 @@ def media_file(media_dir: Path, name: str) -> Path | None:
     return path
 
 
+TWEET_COLUMNS = ("t.id, t.metadata->'author'->>'name', t.metadata->'author'->>'nick', "
+                 "t.metadata->>'date', t.metadata->>'content'")
+
+
 def load_cards(conn: psycopg.Connection, tweet_ids: list[int]) -> list[dict]:
-    """ツイートごとに、本文、メディア、引用の連鎖（近い順）をまとめる。"""
-    rows = conn.execute(
-        """
+    """ツイートごとに、返信先（ルートから順）と、本文、メディア、引用の連鎖（近い順）をまとめる。"""
+    quoted = conn.execute(
+        f"""
         WITH RECURSIVE chain (root, id, depth) AS (
             SELECT id, id, 0 FROM unnest(%s::bigint[]) AS id
             UNION ALL
             SELECT c.root, q.quoted_id, c.depth + 1 FROM chain c JOIN quotes q ON q.quoting_id = c.id
             WHERE c.depth < %s
         )
-        SELECT c.root, c.depth, t.id, t.metadata->'author'->>'name', t.metadata->'author'->>'nick',
-               t.metadata->>'date', t.metadata->>'content'
-        FROM chain c JOIN tweets t ON t.id = c.id ORDER BY c.root, c.depth
+        SELECT c.root, {TWEET_COLUMNS} FROM chain c JOIN tweets t ON t.id = c.id ORDER BY c.root, c.depth
         """,
         (tweet_ids, MAX_DEPTH),
+    ).fetchall()
+    ancestors = conn.execute(
+        f"""
+        WITH RECURSIVE up (root, id, depth) AS (
+            SELECT id, id, 0 FROM unnest(%s::bigint[]) AS id
+            UNION ALL
+            SELECT u.root, r.replied_id, u.depth + 1 FROM up u JOIN replies r ON r.replying_id = u.id
+            WHERE u.depth < %s
+        )
+        SELECT u.root, {TWEET_COLUMNS} FROM up u JOIN tweets t ON t.id = u.id
+        WHERE u.depth > 0 ORDER BY u.root, u.depth DESC
+        """,
+        (tweet_ids, REPLY_MAX_DEPTH),
     ).fetchall()
     media: dict[int, list[tuple[str, str]]] = {}
     for tweet_id, kind, path in conn.execute(
         "SELECT tweet_id, kind, path FROM media WHERE tweet_id = ANY(%s) ORDER BY tweet_id, num",
-        ([row[2] for row in rows],),
+        ([row[1] for row in quoted + ancestors],),
     ):
         media.setdefault(tweet_id, []).append((kind, path))
-    chains: dict[int, list[dict]] = {}
-    for root, _, tweet_id, name, nick, date, content in rows:
-        chains.setdefault(root, []).append({"id": tweet_id, "name": name or "i", "nick": nick or name or "",
-                                            "date": date or "", "content": content or "",
-                                            "media": media.get(tweet_id, [])})
-    return [chains[t] for t in tweet_ids if t in chains]
+
+    def tweet(tweet_id, name, nick, date, content):
+        return {"id": tweet_id, "name": name or "i", "nick": nick or name or "", "date": date or "",
+                "content": content or "", "media": media.get(tweet_id, [])}
+
+    cards: dict[int, dict] = {}
+    for root, *row in quoted:
+        cards.setdefault(root, {"thread": [], "chain": []})["chain"].append(tweet(*row))
+    for root, *row in ancestors:
+        if root in cards:
+            cards[root]["thread"].append(tweet(*row))
+    return [cards[t] for t in tweet_ids if t in cards]
 
 
 def render_tweet(tweet: dict) -> str:
@@ -88,18 +112,19 @@ def render_tweet(tweet: dict) -> str:
             f'<p>{e(tweet["content"])}</p>' + (f'<div class="media">{items}</div>' if items else ""))
 
 
-def render_card(chain: list[dict]) -> str:
-    liked, *quoted = chain
+def render_card(card: dict) -> str:
+    liked, *quoted = card["chain"]
     link = "/?" + urlencode({"similar": liked["id"]})
+    thread = "".join(f'<div class="thread">{render_tweet(t)}</div>' for t in card["thread"])
     quotes = "".join(f"<blockquote>{render_tweet(t)}</blockquote>" for t in quoted)
-    return f'<article>{render_tweet(liked)}{quotes}<a href="{link}">似たツイート</a></article>'
+    return f'<article>{thread}{render_tweet(liked)}{quotes}<a href="{link}">似たツイート</a></article>'
 
 
 def render_column(conn: psycopg.Connection, title: str, find: Callable[[], list[int]]) -> str:
     # 一つの方法が失敗しても（夜間の処理と重なった GPU のメモリ不足など）、ほかの列は表示する。
     try:
         found = find()[:LIMIT]
-        cards = "".join(render_card(chain) for chain in load_cards(conn, found)) or "<p>見つかりませんでした。</p>"
+        cards = "".join(render_card(card) for card in load_cards(conn, found)) or "<p>見つかりませんでした。</p>"
     except Exception as e:
         cards = f"<p>検索に失敗しました: {html.escape(f'{type(e).__name__}: {e}')}</p>"
     return f"<section><h2>{html.escape(title)}</h2>{cards}</section>"
@@ -111,8 +136,7 @@ def render_page(conn: psycopg.Connection, params: dict[str, str],
     heading, columns = "", ""
     if params.get("similar", "").isdigit():
         source = int(params["similar"])
-        heading = "".join(f"<h2>似たツイート</h2><article>{render_tweet(c[0])}</article>"
-                          for c in load_cards(conn, [source]))
+        heading = "".join(f"<h2>似たツイート</h2>{render_card(c)}" for c in load_cards(conn, [source]))
         # 全文検索は、起点にする文字列がないので使わない。
         columns = "".join(render_column(conn, title, lambda mode=mode: similar(conn, source, mode))
                           for mode, title in COLUMNS if mode != "fulltext")

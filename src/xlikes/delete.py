@@ -3,7 +3,7 @@ from pathlib import Path
 
 import psycopg
 
-from .ingest import parse_name
+from .ingest import load_chains, parse_name
 
 
 class DeleteError(Exception):
@@ -11,20 +11,10 @@ class DeleteError(Exception):
 
 
 def tweets_to_delete(conn: psycopg.Connection, tweet_id: int) -> list[int]:
-    quotes = dict(conn.execute("SELECT quoting_id, quoted_id FROM quotes").fetchall())
-    quoted_by: dict[int, set[int]] = {}
-    for quoting, quoted in quotes.items():
-        quoted_by.setdefault(quoted, set()).add(quoting)
-    liked = {t for (t,) in conn.execute("SELECT id FROM tweets WHERE liked")}
-
-    doomed = [tweet_id]
-    while doomed[-1] in quotes:
-        quoted = quotes[doomed[-1]]
-        # ほかのツイートから引用されている引用元は残し、その先も辿らない。
-        if quoted in doomed or quoted in liked or quoted_by[quoted] - set(doomed):
-            break
-        doomed.append(quoted)
-    return doomed
+    _, chains = load_chains(conn)
+    # ほかのいいねしたツイートの連鎖にも入っている引用元や返信先は、そのいいねの表示と検索に要るので残す。
+    kept = {member for liked, chain in chains.items() if liked != tweet_id for member in chain}
+    return [member for member in chains.get(tweet_id, [tweet_id]) if member == tweet_id or member not in kept]
 
 
 def remove_files(data_dir: Path, tweet_id: int) -> None:

@@ -161,3 +161,36 @@ def test_quotes_after_a_stop_are_fetched_again(conn, data_dir, gallery_dl):
     assert conn.execute("SELECT tweet_id, ok FROM quote_fetches").fetchall() == [(quoted[0], True)]
     assert cli.main(["sync"]) == 1
     assert calls()[-1]["urls"] == [status_url(q) for q in quoted[1:]]
+
+
+def test_sync_follows_replies_to_the_root_once(conn, data_dir, gallery_dl):
+    # L は R への返信で、R は S への返信。S はルートで、引用元 Q を持つ。
+    calls = gallery_dl({
+        LIKES_URL: {"returncode": 0, "tweets": [{"tweet_id": L, "reply_id": R, "content": "返信"}]},
+        status_url(R): {"returncode": 0, "tweets": [{"tweet_id": R, "reply_id": S, "content": "返信先"}]},
+        status_url(S): {"returncode": 0, "tweets": [
+            {"tweet_id": S, "content": "ルート"}, {"tweet_id": Q, "quote_id": S, "content": "ルートの引用元"}]},
+        status_url(Q): {"returncode": 0, "tweets": [{"tweet_id": Q, "content": "ルートの引用元"}]},
+    })
+
+    assert cli.main(["sync"]) == 0
+    assert ids(conn, True) == {L}
+    assert ids(conn, False) == {R, S, Q}
+    assert conn.execute("SELECT replying_id, replied_id FROM replies ORDER BY 1").fetchall() == [(L, R), (R, S)]
+    assert conn.execute("SELECT search_text FROM tweets WHERE id = %s", (L,)).fetchone() == (
+        "返信\n返信先\nルート\nルートの引用元",)
+
+    assert cli.main(["sync"]) == 0
+    urls = [call["urls"] for call in calls()]
+    assert urls[:3] == [[LIKES_URL], [status_url(R)], [status_url(S)]]
+    assert urls.count([status_url(R)]) == 1 and urls.count([status_url(S)]) == 1
+
+
+def test_unavailable_reply_parent_is_not_retried(conn, data_dir, gallery_dl):
+    calls = gallery_dl({LIKES_URL: {"returncode": 0, "tweets": [{"tweet_id": L, "reply_id": R, "content": "返信"}]}})
+
+    assert cli.main(["sync"]) == 0
+    assert cli.main(["sync"]) == 0
+
+    assert conn.execute("SELECT tweet_id, ok FROM reply_fetches").fetchall() == [(R, False)]
+    assert [call["urls"] for call in calls()] == [[LIKES_URL], [status_url(R)], [LIKES_URL]]

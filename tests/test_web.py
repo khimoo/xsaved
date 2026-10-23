@@ -51,3 +51,16 @@ def test_media_file_stays_inside_the_media_directory(data_dir, write_media):
     assert media_file(media_dir, f"{L}_1.jpg") == (media_dir / f"{L}_1.jpg").resolve()
     assert media_file(media_dir, "../secret.txt") is None
     assert media_file(media_dir, "missing.jpg") is None
+
+
+def test_reply_parents_are_shown_above_the_liked_tweet(conn, data_dir, write_meta):
+    P = 1_900_000_000_000_000_102
+    write_meta("likes", L, content="いいねした返信", reply_id=P)
+    write_meta("replies", P, content="返信先の本文")
+    ingest(conn, data_dir)
+
+    # 全文検索は返信先の文字も対象にするので、返信先の語でいいねした返信が見つかる。
+    page = render_page(conn, {"q": "返信先の本文"}, lambda text: [1.0] + [0.0] * 767,
+                       lambda text: [1.0] + [0.0] * 2047)
+    assert '<div class="thread">' in page
+    assert page.index("返信先の本文</p>") < page.index("いいねした返信</p>")

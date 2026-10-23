@@ -5,7 +5,7 @@ from pathlib import Path
 
 from . import db
 from .delete import DeleteError, delete
-from .fetch import fetch_likejs, fetch_likes, fetch_quotes
+from .fetch import fetch_likejs, fetch_likes, fetch_quotes, fetch_replies
 from .ingest import ingest
 from .search import SEARCH_MODES, SIMILAR_MODES, describe, search, similar
 from .status import status_lines
@@ -40,10 +40,26 @@ def report_quotes(missing: list[int], stopped: bool) -> bool:
     return report_stop(stopped)
 
 
+def follow_replies(conn, data_dir: Path) -> bool:
+    """返信先をルートまで取得して登録する。登録に失敗するか、gallery-dl が途中で止まったら False を返す。"""
+    # 取得した返信先の reply_id で次の返信先がわかるので、一段ずつ取得と登録を繰り返す。
+    while True:
+        requested, missing, stopped = fetch_replies(conn, data_dir)
+        if missing:
+            print(f"replied-to tweets not available: {' '.join(map(str, missing))}", file=sys.stderr)
+        if report_stop(stopped):
+            return False
+        if not requested:
+            return True
+        if not run_ingest(conn, data_dir):
+            return False
+
+
 def sync(conn, data_dir: Path) -> int:
-    # 取得した分は失敗しても登録してから終わる。引用元の取得は、いいね欄から登録された引用の関係を使う。
+    # 取得した分は失敗しても登録してから終わる。返信先と引用元の取得は、登録済みの関係を使う。
+    # 返信先が引用しているツイートも辿るため、返信先を先に取得する。
     fetched = fetch_likes(conn, data_dir, env("XLIKES_X_USER")) == 0
-    ok = run_ingest(conn, data_dir)
+    ok = run_ingest(conn, data_dir) and follow_replies(conn, data_dir)
     if ok:
         stopped = report_quotes(*fetch_quotes(conn, data_dir))
         ok = run_ingest(conn, data_dir) and not stopped
@@ -77,6 +93,7 @@ def main(argv: list[str] | None = None) -> int:
     targets = fetch_parser.add_subparsers(dest="target", required=True)
     targets.add_parser("likes", help="newest likes until already downloaded files continue")
     targets.add_parser("quotes", help="quoted tweets whose own quotes have not been followed yet")
+    targets.add_parser("replies", help="fetch and ingest the tweets liked replies answer, up to each thread's root")
     likejs_parser = targets.add_parser("likejs", help="liked tweets listed in like.js of the X archive")
     likejs_parser.add_argument("paths", nargs="+", type=Path)
     likejs_parser.add_argument("--limit", type=int, help="request at most this many tweets")
@@ -128,6 +145,8 @@ def main(argv: list[str] | None = None) -> int:
                 return 0 if fetch_likes(conn, data_dir, env("XLIKES_X_USER")) == 0 else 1
             if args.target == "quotes":
                 return 1 if report_quotes(*fetch_quotes(conn, data_dir)) else 0
+            if args.target == "replies":
+                return 0 if follow_replies(conn, data_dir) else 1
             requested, missing, stopped = fetch_likejs(conn, data_dir, args.paths, args.limit)
             print(f"requested {len(requested)}, not available {len(missing)}")
             return 1 if report_stop(stopped) else 0
