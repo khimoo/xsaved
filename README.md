@@ -31,6 +31,8 @@ python -m xlikes similar <ID>          保存したツイートに似た、い�
 python -m xlikes serve                 検索と似たツイートの検索を、ブラウザから使う Web UI を http://127.0.0.1:8765/ で開く（--port で変える）。結果は検索方法ごとの列に並ぶ
 ```
 
+Web UI の各列は独立してスクロールでき、「もっと表示」で20件ずつ追加する。全順位は検索時に保持するため、追加表示で検索やモデル計算は繰り返さない。古いページは結果が保持されなくなり、再検索が必要になる場合がある。
+
 `ocr`、`embed`、`search`、`serve` は、`ml` の追加の依存（ROCm 版の torch、sentence-transformers、RapidOCR）を使う。uv が取得する Python と wheel を動かすため、FHS 環境の中で実行する。
 
 ```

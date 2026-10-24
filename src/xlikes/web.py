@@ -1,7 +1,10 @@
 """いいねの検索と似たツイートの検索を、ブラウザから使う Web UI。"""
 import html
+import json
 import mimetypes
+import secrets
 import shutil
+from collections import OrderedDict
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -30,6 +33,11 @@ body { font-family: sans-serif; margin: 0 auto; padding: 1rem; line-height: 1.5;
 form { display: flex; gap: .5rem; max-width: 46rem; margin-bottom: 1rem; }
 input[name=q] { flex: 1; min-width: 12rem; padding: .4rem; font-size: 1rem; }
 .columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr)); gap: 1.5rem; align-items: start; }
+.columns section { display: flex; flex-direction: column; min-height: 0; }
+.columns [data-result] { display: flex; flex-direction: column; min-height: 0; }
+.cards { max-height: 70vh; overflow-y: auto; min-height: 0; }
+footer { padding: .5rem 0; }
+.error { color: #a22; }
 h2 { font-size: 1rem; margin: 0; border-bottom: 2px solid #888; }
 article { border-bottom: 1px solid #ccc; padding: .8rem 0; }
 blockquote { border-left: 3px solid #ccc; margin: .5rem 0; padding-left: .8rem; }
@@ -39,6 +47,73 @@ blockquote { border-left: 3px solid #ccc; margin: .5rem 0; padding-left: .8rem; 
 header { color: #555; font-size: .9rem; }
 p { white-space: pre-wrap; margin: .3rem 0; }
 """
+
+
+SCRIPT = """
+document.querySelectorAll('[data-result]').forEach(pane => {
+    const button = pane.querySelector('.more');
+    const cards = pane.querySelector('.cards');
+    const count = pane.querySelector('.count');
+    const error = pane.querySelector('.error');
+    button.addEventListener('click', async () => {
+        if (button.disabled) return;
+        button.disabled = true;
+        error.textContent = '';
+        try {
+            const params = new URLSearchParams({result: pane.dataset.result,
+                mode: pane.dataset.mode, offset: pane.dataset.offset});
+            const response = await fetch('/more?' + params);
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || '追加表示に失敗しました。');
+            cards.insertAdjacentHTML('beforeend', result.html);
+            pane.dataset.offset = String(result.next_offset);
+            count.textContent = cards.querySelectorAll('article').length + '件表示 / 全' + result.total + '件';
+            button.hidden = result.next_offset >= result.total;
+        } catch (failure) {
+            error.textContent = failure.message + ' 再試行できます。';
+        } finally {
+            button.disabled = false;
+        }
+    });
+});
+"""
+
+
+class ResultCache:
+    def __init__(self):
+        self.pages: OrderedDict[str, dict[str, list[int]]] = OrderedDict()
+
+    def add(self, rankings: dict[str, list[int]]) -> str:
+        token = secrets.token_urlsafe(32)
+        self.pages[token] = rankings
+        if len(self.pages) > 8:
+            self.pages.popitem(last=False)
+        return token
+
+    def get(self, token: str) -> dict[str, list[int]]:
+        rankings = self.pages[token]
+        self.pages.move_to_end(token)
+        return rankings
+
+
+def more_results(conn: psycopg.Connection, cache: ResultCache, params: dict[str, str]) -> dict:
+    offset_text = params.get("offset", "")
+    mode = params.get("mode", "")
+    if not offset_text.isascii() or not offset_text.isdecimal() or len(offset_text) > 18:
+        raise ValueError("表示位置が不正です。")
+    if mode not in dict(COLUMNS):
+        raise ValueError("検索方法が不正です。")
+    rankings = cache.get(params.get("result", ""))
+    if mode not in rankings:
+        raise ValueError("この列の検索結果はありません。")
+    found = rankings[mode]
+    offset = int(offset_text)
+    if offset > len(found):
+        raise ValueError("表示位置が範囲外です。")
+    next_offset = min(offset + LIMIT, len(found))
+    cards = load_cards(conn, found[offset:next_offset]) if offset < next_offset else []
+    return {"html": "".join(render_card(card) for card in cards),
+            "next_offset": next_offset, "total": len(found)}
 
 
 def media_file(media_dir: Path, name: str) -> Path | None:
@@ -120,39 +195,59 @@ def render_card(card: dict) -> str:
     return f'<article>{thread}{render_tweet(liked)}{quotes}<a href="{link}">似たツイート</a></article>'
 
 
-def render_column(conn: psycopg.Connection, title: str, find: Callable[[], list[int]]) -> str:
+def render_column(conn: psycopg.Connection, title: str, find: Callable[[], list[int]],
+                  *, rankings: dict[str, list[int]] | None = None, mode: str = "", token: str = "") -> str:
     # 一つの方法が失敗しても（夜間の処理と重なった GPU のメモリ不足など）、ほかの列は表示する。
     try:
-        found = find()[:LIMIT]
-        cards = "".join(render_card(card) for card in load_cards(conn, found)) or "<p>見つかりませんでした。</p>"
+        found = list(dict.fromkeys(find()))
+        initial = load_cards(conn, found[:LIMIT])
+        cards = "".join(render_card(card) for card in initial) or "<p>見つかりませんでした。</p>"
+        if rankings is not None:
+            rankings[mode] = found
     except Exception as e:
         cards = f"<p>検索に失敗しました: {html.escape(f'{type(e).__name__}: {e}')}</p>"
-    return f"<section><h2>{html.escape(title)}</h2>{cards}</section>"
+        return f'<section><h2>{html.escape(title)}</h2><div class="cards">{cards}</div></section>'
+    offset = min(LIMIT, len(found))
+    hidden = " hidden" if offset >= len(found) else ""
+    return (f'<section><h2>{html.escape(title)}</h2>'
+            f'<div data-result="{html.escape(token)}" data-mode="{html.escape(mode)}" data-offset="{offset}">'
+            f'<div class="cards">{cards}</div><footer>'
+            f'<span class="count">{len(initial)}件表示 / 全{len(found)}件</span> '
+            f'<button type="button" class="more"{hidden}>もっと表示</button>'
+            f'<p class="error" role="status"></p></footer></div></section>')
 
 
 def render_page(conn: psycopg.Connection, params: dict[str, str],
-                encode_ruri: Callable[[str], list[float]], encode_qwen: Callable[[str], list[float]]) -> str:
+                encode_ruri: Callable[[str], list[float]], encode_qwen: Callable[[str], list[float]],
+                result_cache: ResultCache | None = None) -> str:
     query = params.get("q", "").strip()
     heading, columns = "", ""
+    cache = result_cache if result_cache is not None else ResultCache()
+    rankings: dict[str, list[int]] = {}
+    token = cache.add(rankings) if query or params.get("similar", "").isdigit() else ""
     if params.get("similar", "").isdigit():
         source = int(params["similar"])
         heading = "".join(f"<h2>似たツイート</h2>{render_card(c)}" for c in load_cards(conn, [source]))
         # 全文検索は、起点にする文字列がないので使わない。
-        columns = "".join(render_column(conn, title, lambda mode=mode: similar(conn, source, mode))
+        columns = "".join(render_column(conn, title, lambda mode=mode: similar(conn, source, mode, candidates=None),
+                                        rankings=rankings, mode=mode, token=token)
                           for mode, title in COLUMNS if mode != "fulltext")
     elif query:
         columns = "".join(
-            render_column(conn, title, lambda mode=mode: search(conn, query, mode, encode_ruri, encode_qwen))
+            render_column(conn, title, lambda mode=mode: search(
+                conn, query, mode, encode_ruri, encode_qwen, candidates=None),
+                          rankings=rankings, mode=mode, token=token)
             for mode, title in COLUMNS)
     return (f'<!doctype html><html lang="ja"><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width, initial-scale=1"><title>X のいいね</title>'
             f"<style>{STYLE}</style><form><input name=q value=\"{html.escape(query)}\" placeholder=\"検索\">"
-            f"<button>検索</button></form>{heading}<div class=columns>{columns}</div></html>")
+            f"<button>検索</button></form>{heading}<div class=columns>{columns}</div><script>{SCRIPT}</script></html>")
 
 
 def serve(conn: psycopg.Connection, data_dir: Path, host: str, port: int,
           encode_ruri: Callable[[str], list[float]], encode_qwen: Callable[[str], list[float]]) -> None:
     media_dir = data_dir / "media"
+    result_cache = ResultCache()
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -170,11 +265,30 @@ def serve(conn: psycopg.Connection, data_dir: Path, host: str, port: int,
                 with path.open("rb") as f:
                     shutil.copyfileobj(f, self.wfile)
                 return
+            if url.path == "/more":
+                params = {k: v[0] for k, v in parse_qs(url.query, keep_blank_values=True).items()}
+                try:
+                    result = more_results(conn, result_cache, params)
+                    status = 200
+                except ValueError as e:
+                    status, result = 400, {"error": str(e)}
+                except KeyError:
+                    status, result = 404, {"error": "検索結果の保持期限が切れました。再検索してください。"}
+                except Exception:
+                    status, result = 500, {"error": "追加表示に失敗しました。もう一度お試しください。"}
+                body = json.dumps(result, ensure_ascii=False).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if url.path != "/":
                 self.send_error(404)
                 return
             params = {k: v[0] for k, v in parse_qs(url.query).items()}
-            page = render_page(conn, params, encode_ruri, encode_qwen).encode()
+            page = render_page(conn, params, encode_ruri, encode_qwen, result_cache).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(page)))

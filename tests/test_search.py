@@ -230,3 +230,76 @@ def test_text_vectors_are_removed_when_the_input_disappears(conn, data_dir, writ
     embed_tweets(conn, "tweet_ruri", "ruri", {L: "x", M: "y"}, lambda texts: [axis(0, 768) for _ in texts])
     embed_tweets(conn, "tweet_ruri", "ruri", ruri, lambda texts: [axis(0, 768) for _ in texts])
     assert [t for (t,) in conn.execute("SELECT tweet_id FROM tweet_ruri")] == [M]
+
+
+def test_candidate_limit_defaults_to_100_but_can_be_unlimited(conn):
+    from xlikes.embed import vector_literal
+
+    ids = list(range(L, L + 125))
+    conn.cursor().executemany(
+        "INSERT INTO tweets (id, liked, metadata, media_count, search_text) VALUES (%s, true, '{}'::jsonb, 0, '猫')",
+        [(tweet_id,) for tweet_id in ids],
+    )
+    for table, size in (("tweet_ruri", 768), ("tweet_qwen", 2048)):
+        conn.cursor().executemany(
+            f"INSERT INTO {table} (tweet_id, model, input_hash, embedding) VALUES (%s, 'test', 'test', %s::vector)",
+            [(tweet_id, vector_literal(axis(0, size))) for tweet_id in ids],
+        )
+    for tweet_id in ids:
+        sha = str(tweet_id)
+        conn.execute("INSERT INTO images (sha256) VALUES (%s)", (sha,))
+        conn.execute(
+            "INSERT INTO media (tweet_id, num, path, kind, sha256, size) VALUES (%s, 1, 'test.jpg', 'photo', %s, 1)",
+            (tweet_id, sha),
+        )
+        conn.execute(
+            "INSERT INTO image_qwen (sha256, model, input_hash, embedding) VALUES (%s, 'test', 'test', %s::vector)",
+            (sha, vector_literal(axis(0, 2048))),
+        )
+    for mode in ("fulltext", "ruri", "qwen3vl-text", "qwen3vl-image"):
+        assert len(search(conn, "猫", mode, lambda _: axis(0, 768), lambda _: axis(0, 2048))) == 100
+        assert search(conn, "猫", mode, lambda _: axis(0, 768), lambda _: axis(0, 2048), candidates=None) == ids
+    for mode in ("ruri", "qwen3vl-text", "qwen3vl-image"):
+        assert len(similar(conn, ids[0], mode)) == 99
+        assert similar(conn, ids[0], mode, candidates=None) == ids[1:]
+
+    import re
+
+    from xlikes.web import ResultCache, more_results, render_page
+
+    encoded = []
+
+    def encode(size):
+        def query(text):
+            encoded.append(text)
+            return axis(0, size)
+        return query
+
+    cache = ResultCache()
+    page = render_page(conn, {"q": "猫"}, encode(768), encode(2048), cache)
+    token = re.search(r'data-result="([^"]+)"', page)[1]
+    assert page.count("<article>") == 80
+    assert len(encoded) == 3
+    for mode in ("fulltext", "ruri", "qwen3vl-text", "qwen3vl-image"):
+        shown = 20
+        for offset in range(20, 125, 20):
+            batch = more_results(conn, cache, {"result": token, "mode": mode, "offset": str(offset)})
+            shown += batch["html"].count("<article>")
+            assert batch["total"] == 125
+        assert shown == 125
+    assert len(encoded) == 3
+
+
+def test_unlimited_candidates_keep_unique_liked_owners_and_exclude_source(conn, data_dir, write_meta, write_media):
+    setup_tweets(conn, data_dir, write_meta, write_media)
+    embed_all(conn, data_dir)
+    write_meta("likes", L, quote_id=N, content="猫の写真", count=1)
+    ingest(conn, data_dir)
+    for mode in ("ruri", "qwen3vl-text", "qwen3vl-image", "rrf"):
+        found = search(conn, "道具", mode, lambda _: near(3, 768), lambda _: near(11, 2048), candidates=None)
+        assert len(found) == len(set(found))
+        assert set(found) <= {L, M, N}
+        assert M in found
+        related = similar(conn, L, mode, candidates=None)
+        assert len(related) == len(set(related))
+        assert L not in related and Q not in related

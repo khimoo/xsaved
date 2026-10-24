@@ -64,3 +64,162 @@ def test_reply_parents_are_shown_above_the_liked_tweet(conn, data_dir, write_met
                        lambda text: [1.0] + [0.0] * 2047)
     assert '<div class="thread">' in page
     assert page.index("返信先の本文</p>") < page.index("いいねした返信</p>")
+
+
+def test_cached_columns_load_only_slices_and_never_repeat_search(monkeypatch):
+    import re
+
+    from xlikes import web
+
+    ids = list(range(L, L + 125))
+    searched, loaded = [], []
+
+    def find(conn, query, mode, ruri, qwen, *, candidates=100):
+        searched.append((mode, candidates))
+        return ids + ids[:3]
+
+    def cards(conn, selected):
+        loaded.append(selected)
+        return [{"thread": [], "chain": [{"id": t, "name": "a", "nick": "a", "date": "",
+                 "content": f"card-{t}", "media": []}]} for t in selected if t != ids[25]]
+
+    monkeypatch.setattr(web, "search", find)
+    monkeypatch.setattr(web, "load_cards", cards)
+    cache = web.ResultCache()
+    page = web.render_page(None, {"q": "猫"}, None, None, cache)
+    token = re.search(r'data-result="([^"]+)"', page)[1]
+    assert searched == [(mode, None) for mode, _ in web.COLUMNS]
+    assert loaded == [ids[:20]] * 4
+    assert page.count("<article>") == 80
+    assert f"card-{ids[20]}" not in page
+    assert "overflow-y: auto" in page
+    searched.clear()
+    batches = [web.more_results(None, cache, {"result": token, "mode": "ruri", "offset": str(offset)})
+               for offset in range(20, 125, 20)]
+    assert [b["next_offset"] for b in batches] == [40, 60, 80, 100, 120, 125]
+    assert batches[0]["html"].count("<article>") == 19
+    assert batches[-1]["html"].count("<article>") == 5
+    assert all(b["total"] == 125 for b in batches)
+    other = web.more_results(None, cache, {"result": token, "mode": "fulltext", "offset": "20"})
+    assert other["html"] == batches[0]["html"]
+    assert web.more_results(None, cache, {"result": token, "mode": "ruri", "offset": "125"})["html"] == ""
+    assert searched == []
+
+
+def test_result_cache_evicts_whole_pages_and_refreshes_on_read():
+    import pytest
+
+    from xlikes.web import ResultCache
+
+    cache = ResultCache()
+    tokens = [cache.add({"ruri": [i], "fulltext": [i + 1]}) for i in range(8)]
+    assert cache.get(tokens[0]) == {"ruri": [0], "fulltext": [1]}
+    cache.add({"ruri": [9]})
+    with pytest.raises(KeyError):
+        cache.get(tokens[1])
+    assert cache.get(tokens[0])["fulltext"] == [1]
+
+
+def test_more_rejects_invalid_offsets_modes_and_missing_results():
+    import pytest
+
+    from xlikes.web import ResultCache, more_results
+
+    cache = ResultCache()
+    token = cache.add({"ruri": [L], "fulltext": []})
+    for offset in ("-1", "2", "1.5", "bad", "", "١"):
+        with pytest.raises(ValueError):
+            more_results(None, cache, {"result": token, "mode": "ruri", "offset": offset})
+    with pytest.raises(ValueError):
+        more_results(None, cache, {"result": token, "mode": "rrf", "offset": "0"})
+    with pytest.raises(KeyError):
+        more_results(None, cache, {"result": "expired", "mode": "ruri", "offset": "0"})
+    assert more_results(None, cache, {"result": token, "mode": "fulltext", "offset": "0"}) == {
+        "html": "", "next_offset": 0, "total": 0,
+    }
+
+
+def test_more_http_returns_utf8_json_and_preserves_results_after_failure(monkeypatch, tmp_path):
+    import json
+    import re
+    import threading
+    from http.server import HTTPServer
+    from urllib.error import HTTPError
+    from urllib.request import urlopen
+
+    import pytest
+
+    from xlikes import web
+
+    servers = []
+
+    class Server(HTTPServer):
+        def serve_forever(self):
+            servers.append(self)
+
+    monkeypatch.setattr(web, "HTTPServer", Server)
+    ids = list(range(L, L + 43))
+    searches = []
+    fail = False
+
+    def find(*args, **kwargs):
+        searches.append(kwargs)
+        return ids
+
+    def cards(conn, selected):
+        if fail:
+            raise RuntimeError("temporary load failure")
+        return [{"thread": [], "chain": [{"id": t, "name": "a", "nick": "a", "date": "",
+                 "content": "猫 <script>", "media": []}]} for t in selected]
+
+    monkeypatch.setattr(web, "search", find)
+    monkeypatch.setattr(web, "load_cards", cards)
+    web.serve(None, tmp_path, "127.0.0.1", 0, None, None)
+    server = servers[0]
+    thread = threading.Thread(target=HTTPServer.serve_forever, args=(server,))
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+
+    def get(path):
+        with urlopen(base + path, timeout=5) as response:
+            return response.headers, response.read().decode("utf-8")
+
+    try:
+        _, page = get("/?q=cat")
+        token = re.search(r'data-result="([^"]+)"', page)[1]
+        path = f"/more?result={token}&mode=ruri&offset=20"
+        fail = True
+        with pytest.raises(HTTPError) as error:
+            get(path)
+        assert error.value.code == 500
+        assert "追加表示に失敗" in json.loads(error.value.read())["error"]
+        fail = False
+        headers, body = get(path)
+        result = json.loads(body)
+        assert headers["Content-Type"] == "application/json; charset=utf-8"
+        assert "猫 &lt;script&gt;" in result["html"]
+        assert result["next_offset"] == 40 and result["total"] == 43
+        assert result["html"].count("<article>") == 20
+        _, body = get(f"/more?result={token}&mode=ruri&offset=40")
+        assert json.loads(body)["html"].count("<article>") == 3
+        assert len(searches) == 4
+        for suffix, status in ((f"result={token}&mode=rrf&offset=0", 400),
+                               (f"result={token}&mode=ruri&offset=-1", 400),
+                               (f"result={token}&mode=ruri&offset=44", 400),
+                               (f"result={token}&mode=ruri&offset=no", 400),
+                               ("result=expired&mode=ruri&offset=0", 404)):
+            with pytest.raises(HTTPError) as error:
+                get("/more?" + suffix)
+            assert error.value.code == status
+            message = json.loads(error.value.read())["error"]
+            if status == 404:
+                assert "再検索" in message
+        for _ in range(8):
+            get("/?q=new")
+        with pytest.raises(HTTPError) as error:
+            get(path)
+        assert error.value.code == 404
+    finally:
+        server.shutdown()
+        thread.join(5)
+        server.server_close()
