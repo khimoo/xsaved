@@ -2,13 +2,15 @@ import psycopg
 
 COUNTS = {
     "liked": "SELECT count(*) FROM tweets WHERE liked",
-    "quoted": "SELECT count(*) FROM tweets WHERE NOT liked",
+    "bookmarked": "SELECT count(*) FROM tweets WHERE bookmarked",
+    "saved": "SELECT count(*) FROM tweets WHERE liked OR bookmarked",
+    "quoted": "SELECT count(*) FROM tweets WHERE NOT liked AND NOT bookmarked",
     "incomplete_media": "SELECT count(*) FROM tweets t"
     " WHERE (SELECT count(*) FROM media m WHERE m.tweet_id = t.id) < t.media_count",
     "images_without_ocr": "SELECT count(*) FROM images WHERE ocr_at IS NULL",
-    "tweets_without_ruri": "SELECT count(*) FROM tweets t WHERE liked"
+    "tweets_without_ruri": "SELECT count(*) FROM tweets t WHERE (liked OR bookmarked)"
     " AND NOT EXISTS (SELECT 1 FROM tweet_ruri e WHERE e.tweet_id = t.id)",
-    "tweets_without_qwen": "SELECT count(*) FROM tweets t WHERE liked"
+    "tweets_without_qwen": "SELECT count(*) FROM tweets t WHERE (liked OR bookmarked)"
     " AND NOT EXISTS (SELECT 1 FROM tweet_qwen e WHERE e.tweet_id = t.id)",
     "images_without_qwen": "SELECT count(*) FROM images i"
     " WHERE NOT EXISTS (SELECT 1 FROM image_qwen e WHERE e.sha256 = i.sha256)",

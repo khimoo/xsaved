@@ -5,7 +5,7 @@ from pathlib import Path
 
 from . import db
 from .delete import DeleteError, delete
-from .fetch import fetch_likejs, fetch_likes, fetch_quotes, fetch_replies
+from .fetch import fetch_bookmarks, fetch_likejs, fetch_likes, fetch_quotes, fetch_replies
 from .ingest import ingest
 from .search import SEARCH_MODES, SIMILAR_MODES, describe, search, similar
 from .status import status_lines
@@ -59,6 +59,7 @@ def sync(conn, data_dir: Path) -> int:
     # 取得した分は失敗しても登録してから終わる。返信先と引用元の取得は、登録済みの関係を使う。
     # 返信先が引用しているツイートも辿るため、返信先を先に取得する。
     fetched = fetch_likes(conn, data_dir, env("XLIKES_X_USER")) == 0
+    fetched = fetch_bookmarks(conn, data_dir) == 0 and fetched
     ok = run_ingest(conn, data_dir) and follow_replies(conn, data_dir)
     if ok:
         stopped = report_quotes(*fetch_quotes(conn, data_dir))
@@ -92,31 +93,34 @@ def main(argv: list[str] | None = None) -> int:
     fetch_parser = commands.add_parser("fetch", help="download tweets with gallery-dl")
     targets = fetch_parser.add_subparsers(dest="target", required=True)
     targets.add_parser("likes", help="newest likes until already downloaded files continue")
+    targets.add_parser("bookmarks", help="newest bookmarks until already downloaded files continue")
     targets.add_parser("quotes", help="quoted tweets whose own quotes have not been followed yet")
-    targets.add_parser("replies", help="fetch and ingest the tweets liked replies answer, up to each thread's root")
+    targets.add_parser("replies", help="fetch and ingest the parents of saved replies, up to each thread's root")
     likejs_parser = targets.add_parser("likejs", help="liked tweets listed in like.js of the X archive")
     likejs_parser.add_argument("paths", nargs="+", type=Path)
     likejs_parser.add_argument("--limit", type=int, help="request at most this many tweets")
     commands.add_parser("ingest", help="register gallery-dl metadata and media in the database")
-    commands.add_parser("sync", help="fetch likes, ingest, fetch quotes and ingest again")
-    delete_parser = commands.add_parser("delete", help="delete liked tweets from the database and disk")
+    commands.add_parser("sync", help="fetch likes and bookmarks, ingest, fetch replies and quotes and ingest again")
+    delete_parser = commands.add_parser("delete", help="delete saved tweets from the database and disk")
     delete_parser.add_argument("tweet_ids", nargs="+", type=int)
     commands.add_parser("status", help="show counts of unfinished work and the last runs")
     ocr_parser = commands.add_parser("ocr", help="read text in images that have not been read yet")
     ocr_parser.add_argument("--limit", type=int)
     embed_parser = commands.add_parser("embed", help="compute embeddings that are missing or outdated")
     embed_parser.add_argument("target", choices=("text", "images"))
-    search_parser = commands.add_parser("search", help="search liked tweets with a sentence")
+    search_parser = commands.add_parser("search", help="search saved tweets with a sentence")
     search_parser.add_argument("query")
     search_parser.add_argument("--mode", choices=SEARCH_MODES, default="rrf")
     search_parser.add_argument("--limit", type=int, default=20)
-    similar_parser = commands.add_parser("similar", help="find liked tweets similar to a saved tweet")
+    similar_parser = commands.add_parser("similar", help="find saved tweets similar to a saved tweet")
     similar_parser.add_argument("tweet_id", type=int)
     similar_parser.add_argument("--mode", choices=SIMILAR_MODES, default="rrf")
     similar_parser.add_argument("--limit", type=int, default=20)
     serve_parser = commands.add_parser("serve", help="serve the search UI over HTTP")
     serve_parser.add_argument("--host", default="127.0.0.1")
     serve_parser.add_argument("--port", type=int, default=8765)
+    for target in (search_parser, similar_parser):
+        target.add_argument("--source", choices=("all", "likes", "bookmarks"), default="all")
     args = parser.parse_args(argv)
 
     with db.connect() as conn:
@@ -127,11 +131,11 @@ def main(argv: list[str] | None = None) -> int:
             print("\n".join(status_lines(conn)))
             return 0
         if args.command == "search":
-            found = search(conn, args.query, args.mode, *query_encoders())[:args.limit]
+            found = search(conn, args.query, args.mode, *query_encoders(), source=args.source)[:args.limit]
             print("\n".join(describe(conn, found)))
             return 0
         if args.command == "similar":
-            found = similar(conn, args.tweet_id, args.mode)[:args.limit]
+            found = similar(conn, args.tweet_id, args.mode, source=args.source)[:args.limit]
             print("\n".join(describe(conn, found)))
             return 0
         data_dir = Path(env("XLIKES_DATA_DIR"))
@@ -143,6 +147,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "fetch":
             if args.target == "likes":
                 return 0 if fetch_likes(conn, data_dir, env("XLIKES_X_USER")) == 0 else 1
+            if args.target == "bookmarks":
+                return 0 if fetch_bookmarks(conn, data_dir) == 0 else 1
             if args.target == "quotes":
                 return 1 if report_quotes(*fetch_quotes(conn, data_dir)) else 0
             if args.target == "replies":

@@ -11,7 +11,8 @@ from psycopg.types.json import Jsonb
 from . import db
 
 MEDIA_KINDS = {"jpg": "photo", "jpeg": "photo", "png": "photo", "webp": "photo", "mp4": "video"}
-SOURCES = ("likes", "likejs", "quotes", "replies")
+SOURCES = ("likes", "likejs", "bookmarks", "quotes", "replies")
+ROOT_SOURCES = {"all": "(liked OR bookmarked)", "likes": "liked", "bookmarks": "bookmarked"}
 # quotes は引用元を、replies は返信先を取得したもので、quote_id が 0 の JSON はそのツイートそのものを表す。
 LIKED_SOURCES = ("likes", "likejs")
 
@@ -58,12 +59,13 @@ def read_metadata(data_dir: Path) -> list[Occurrence]:
     return occurrences
 
 
-def upsert_tweet(conn: psycopg.Connection, meta: dict, liked: bool) -> None:
+def upsert_tweet(conn: psycopg.Connection, meta: dict, liked: bool, bookmarked: bool = False) -> None:
     conn.execute(
-        "INSERT INTO tweets (id, liked, metadata, media_count) VALUES (%s, %s, %s, %s)"
+        "INSERT INTO tweets (id, liked, bookmarked, metadata, media_count) VALUES (%s, %s, %s, %s, %s)"
         " ON CONFLICT (id) DO UPDATE SET metadata = EXCLUDED.metadata,"
-        " media_count = EXCLUDED.media_count, liked = tweets.liked OR EXCLUDED.liked",
-        (meta["tweet_id"], liked, Jsonb(meta), int(meta.get("count") or 0)),
+        " media_count = EXCLUDED.media_count, liked = tweets.liked OR EXCLUDED.liked,"
+        " bookmarked = tweets.bookmarked OR EXCLUDED.bookmarked",
+        (meta["tweet_id"], liked, bookmarked, Jsonb(meta), int(meta.get("count") or 0)),
     )
 
 
@@ -75,8 +77,9 @@ def register_tweets(conn: psycopg.Connection, occurrences: list[Occurrence]) -> 
             latest[occurrence.tweet_id] = occurrence
 
     liked_ids = {o.tweet_id for o in occurrences if o.source in LIKED_SOURCES and o.quote_id == 0}
-    for tweet_id in sorted(liked_ids):
-        upsert_tweet(conn, latest[tweet_id].meta, liked=True)
+    bookmarked_ids = {o.tweet_id for o in occurrences if o.source == "bookmarks" and o.quote_id == 0}
+    for tweet_id in sorted(liked_ids | bookmarked_ids):
+        upsert_tweet(conn, latest[tweet_id].meta, liked=tweet_id in liked_ids, bookmarked=tweet_id in bookmarked_ids)
 
     # 同じツイートの引用先が別の ID で現れたら、新しいファイルの関係が残るように古い順に処理する。
     relations = {}
@@ -88,7 +91,7 @@ def register_tweets(conn: psycopg.Connection, occurrences: list[Occurrence]) -> 
     # 返信先はファイル名ではなく、返信する側のメタデータの reply_id でわかる。
     reply_of = {tweet_id: int(o.meta.get("reply_id") or 0) for tweet_id, o in latest.items()}
     linked: set[int] = set()
-    # いいねしたツイートから辿れないツイートを登録しないよう、登録済みのツイートから引用元と返信先へ向かって
+    # 保存したツイートから辿れないツイートを登録しないよう、登録済みのツイートから引用元と返信先へ向かって
     # 繰り返し登録する。返信先が引用しているツイートも、返信先を登録したあとの周回で登録される。
     while True:
         ready = [(parent, child) for parent, child in pending if parent in existing]
@@ -169,21 +172,28 @@ def sync_media(conn: psycopg.Connection, data_dir: Path) -> None:
     )
 
 
-def load_chains(conn: psycopg.Connection) -> tuple[dict[int, str], dict[int, list[int]]]:
-    """全ツイートの本文と、いいねしたツイートごとの連鎖を返す。
+def root_condition(source: str) -> str:
+    if source not in ROOT_SOURCES:
+        raise ValueError(f"unknown source: {source}")
+    return ROOT_SOURCES[source]
 
-    連鎖は、いいねしたツイートとその引用の連鎖、続いて返信先（近い順にルートまで）とそれぞれの引用の連鎖である。
+
+def load_chains(conn: psycopg.Connection, *, source: str = "all") -> tuple[dict[int, str], dict[int, list[int]]]:
+    """全ツイートの本文と、source に属する保存ツイートごとの連鎖を返す。
+
+    連鎖は、保存ツイートとその引用の連鎖、続いて返信先（近い順にルートまで）とそれぞれの引用の連鎖である。
     """
+    condition = root_condition(source)
     contents = {}
-    liked = []
-    for tweet_id, is_liked, content in conn.execute("SELECT id, liked, metadata->>'content' FROM tweets"):
+    roots = []
+    for tweet_id, is_root, content in conn.execute(f"SELECT id, {condition}, metadata->>'content' FROM tweets"):
         contents[tweet_id] = content or ""
-        if is_liked:
-            liked.append(tweet_id)
+        if is_root:
+            roots.append(tweet_id)
     quotes = dict(conn.execute("SELECT quoting_id, quoted_id FROM quotes").fetchall())
     replies = dict(conn.execute("SELECT replying_id, replied_id FROM replies").fetchall())
     chains = {}
-    for tweet_id in liked:
+    for tweet_id in roots:
         chain = []
         head = tweet_id
         # 輪になった関係が登録されていても止まるよう、連鎖にすでにあるツイートでは辿るのをやめる。

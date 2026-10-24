@@ -74,7 +74,7 @@ def test_cached_columns_load_only_slices_and_never_repeat_search(monkeypatch):
     ids = list(range(L, L + 125))
     searched, loaded = [], []
 
-    def find(conn, query, mode, ruri, qwen, *, candidates=100):
+    def find(conn, query, mode, ruri, qwen, *, source="all", candidates=100):
         searched.append((mode, candidates))
         return ids + ids[:3]
 
@@ -223,3 +223,122 @@ def test_more_http_returns_utf8_json_and_preserves_results_after_failure(monkeyp
         server.shutdown()
         thread.join(5)
         server.server_close()
+
+
+def test_bookmark_http_selector_links_and_more_snapshot(conn, data_dir, monkeypatch):
+    import json
+    import re
+    import threading
+    from http.server import HTTPServer
+    from urllib.error import HTTPError
+    from urllib.request import urlopen
+
+    import pytest
+
+    from xlikes import web
+
+    servers = []
+
+    class Server(HTTPServer):
+        def serve_forever(self):
+            servers.append(self)
+
+    monkeypatch.setattr(web, "HTTPServer", Server)
+    ids = list(range(L, L + 43))
+    for tweet_id in ids:
+        conn.execute("INSERT INTO tweets (id, liked, bookmarked, metadata, media_count, search_text)"
+                     " VALUES (%s, false, true, '{\"content\":\"bookmark cat\"}', 0, 'cat')", (tweet_id,))
+    encoded = []
+
+    def encode(size):
+        def query(text):
+            encoded.append(text)
+            return [1.0] + [0.0] * (size - 1)
+        return query
+
+    web.serve(conn, data_dir, "127.0.0.1", 0, encode(768), encode(2048))
+    server = servers[0]
+    thread = threading.Thread(target=HTTPServer.serve_forever, args=(server,))
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+
+    def get(path):
+        with urlopen(base + path, timeout=5) as response:
+            return response.read().decode("utf-8")
+
+    try:
+        page = get("/?q=cat&source=bookmarks")
+        assert '<option value="bookmarks" selected>' in page
+        assert 'name=q value="cat"' in page
+        assert '検索対象' in page and '保存ツイート' in page
+        assert page.count("<article>") == 20
+        assert f'/?similar={L}&source=bookmarks' in page
+        token = re.search(r'data-result="([^"]+)"', page)[1]
+        assert len(encoded) == 3
+        conn.execute("UPDATE tweets SET bookmarked = false, liked = true")
+        batch = json.loads(get(f"/more?result={token}&mode=fulltext&offset=20&source=likes"))
+        assert batch["html"].count("<article>") == 20
+        assert f'/?similar={ids[20]}&source=bookmarks' in batch["html"]
+        assert batch["total"] == 43 and batch["next_offset"] == 40
+        assert len(encoded) == 3
+        empty = json.loads(get(f"/more?result={token}&mode=ruri&offset=0"))
+        assert empty == {"html": "", "next_offset": 0, "total": 0}
+        for path in ("/?source=bad", "/?source=", "/?source=%E7%8C%AB", "/?q=cat&source=bad",
+                     f"/?similar={L}&source=bad"):
+            with pytest.raises(HTTPError) as error:
+                get(path)
+            assert error.value.code == 400
+        assert len(encoded) == 3
+        page = get(f"/?similar={L}&q=&source=bookmarks")
+        assert '<option value="bookmarks" selected>' in page
+        assert f'name="similar" value="{L}"' in page
+        assert 'name=q value=""' in page
+        assert f'/?similar={L}&source=bookmarks' in page
+        assert 'Number(' not in web.SCRIPT and 'parseInt(' not in web.SCRIPT
+    finally:
+        server.shutdown()
+        thread.join(5)
+        server.server_close()
+
+
+def test_bookmark_page_displays_quotes_and_reply_thread(conn, data_dir, write_meta):
+    parent = Q + 1
+    write_meta("bookmarks", L, content="bookmark", reply_id=parent)
+    write_meta("bookmarks", Q, quote_id=L, content="quote")
+    write_meta("replies", parent, content="parent")
+    ingest(conn, data_dir)
+    page = render_page(conn, {"q": "quote", "source": "bookmarks"},
+                       lambda _: [1.0] + [0.0] * 767, lambda _: [1.0] + [0.0] * 2047)
+    assert "<blockquote>" in page
+    assert 'class="thread"' in page
+    assert page.index("parent</p>") < page.index("bookmark</p>")
+    assert f'/?similar={L}&source=bookmarks' in page
+
+
+def test_nonempty_query_returns_from_similar_to_regular_search(conn, data_dir, write_meta):
+    write_meta("bookmarks", L, content="new query")
+    ingest(conn, data_dir)
+    page = render_page(conn, {"similar": str(L), "q": "new query", "source": "bookmarks"},
+                       lambda _: [1.0] + [0.0] * 767, lambda _: [1.0] + [0.0] * 2047)
+    assert page.count("<section>") == 4
+    assert "全文検索" in page
+    assert "new query</p>" in page
+    assert '<h2>似たツイート</h2>' not in page
+    assert 'type="hidden" name="similar"' not in page
+    assert 'name=q value="new query"' in page
+    assert '<option value="bookmarks" selected>' in page
+    assert f'/?similar={L}&source=bookmarks' in page
+
+
+def test_empty_query_keeps_similar_when_source_changes(conn, data_dir, write_meta):
+    write_meta("bookmarks", L, content="origin")
+    ingest(conn, data_dir)
+    for query in ("", "   "):
+        for source in ("bookmarks", "likes", "all"):
+            page = render_page(conn, {"similar": str(L), "q": query, "source": source}, None, None)
+            assert page.count("<section>") == 3
+            assert "全文検索" not in page
+            assert '<h2>似たツイート</h2>' in page
+            assert "origin</p>" in page
+            assert f'type="hidden" name="similar" value="{L}"' in page
+            assert f'<option value="{source}" selected>' in page

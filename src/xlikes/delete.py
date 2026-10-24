@@ -12,7 +12,7 @@ class DeleteError(Exception):
 
 def tweets_to_delete(conn: psycopg.Connection, tweet_id: int) -> list[int]:
     _, chains = load_chains(conn)
-    # ほかのいいねしたツイートの連鎖にも入っている引用元や返信先は、そのいいねの表示と検索に要るので残す。
+    # ほかの保存ツイートの連鎖にも入っている引用元や返信先は、その保存ツイートの表示と検索に要るので残す。
     kept = {member for liked, chain in chains.items() if liked != tweet_id for member in chain}
     return [member for member in chains.get(tweet_id, [tweet_id]) if member == tweet_id or member not in kept]
 
@@ -36,9 +36,9 @@ def remove_files(data_dir: Path, tweet_id: int) -> None:
 
 
 def delete(conn: psycopg.Connection, data_dir: Path, tweet_id: int) -> list[int]:
-    row = conn.execute("SELECT liked FROM tweets WHERE id = %s", (tweet_id,)).fetchone()
+    row = conn.execute("SELECT (liked OR bookmarked) FROM tweets WHERE id = %s", (tweet_id,)).fetchone()
     if row is not None and not row[0]:
-        raise DeleteError(f"{tweet_id} is a quoted tweet, not a liked one; delete the tweet that quotes it")
+        raise DeleteError(f"{tweet_id} is a quoted tweet, not a saved one; delete the tweet that quotes it")
     # DB にない ID でもファイルは消す。ファイルを消してから DB を消すので、途中で止まった削除をやり直せる。
     doomed = [tweet_id] if row is None else tweets_to_delete(conn, tweet_id)
     for doomed_id in doomed:

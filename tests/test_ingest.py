@@ -128,3 +128,84 @@ def test_failed_ingest_is_recorded(conn, data_dir, write_meta):
     assert ok is False
     assert "broken_0.json" in error
     assert tweets(conn) == {}
+
+
+def test_bookmark_memberships_are_independent_and_context_is_shared(conn, data_dir, write_meta):
+    write_meta("likes", L, content="like", reply_id=R)
+    write_meta("bookmarks", Q, content="bookmark", reply_id=R)
+    write_meta("replies", R, content="shared")
+    ingest(conn, data_dir)
+    assert conn.execute("SELECT id, liked, bookmarked FROM tweets ORDER BY id").fetchall() == [
+        (L, True, False), (Q, False, True), (R, False, False)]
+    write_meta("bookmarks", L, content="like", reply_id=R)
+    write_meta("likejs", Q, content="bookmark", reply_id=R)
+    ingest(conn, data_dir)
+    assert conn.execute("SELECT id, liked, bookmarked FROM tweets ORDER BY id").fetchall() == [
+        (L, True, True), (Q, True, True), (R, False, False)]
+    from xlikes.ingest import load_chains
+
+    assert load_chains(conn, source="bookmarks")[1] == {L: [L, R], Q: [Q, R]}
+    assert "shared" in tweets(conn)[Q][1]
+
+
+def test_005_preserves_legacy_data_and_vectors(pg_socket_dir):
+    from xlikes.embed import vector_literal
+
+    name = f"t_{uuid.uuid4().hex[:12]}"
+    with psycopg.connect(host=pg_socket_dir, user="postgres", dbname="postgres", autocommit=True) as admin:
+        admin.execute(f'CREATE DATABASE "{name}"')
+    with psycopg.connect(host=pg_socket_dir, user="postgres", dbname=name, autocommit=True) as legacy:
+        scripts = Path(db.__file__).parent / "sql"
+        legacy.execute("CREATE TABLE schema_migrations (version text PRIMARY KEY)")
+        for script in sorted(scripts.glob("00[1-4]_*.sql")):
+            legacy.execute(script.read_text())
+            legacy.execute("INSERT INTO schema_migrations VALUES (%s)", (script.stem,))
+        legacy.execute("INSERT INTO tweets (id, liked, metadata, media_count, search_text)"
+                       " VALUES (%s, true, '{\"content\":\"legacy\"}', 1, 'legacy OCR')", (L,))
+        legacy.execute("INSERT INTO images (sha256, ocr_text, ocr_at) VALUES ('sha', 'OCR', now())")
+        legacy.execute("INSERT INTO media VALUES (%s, 1, 'legacy.jpg', 'photo', 'sha', 10)", (L,))
+        for table, key, value, size in (("tweet_ruri", "tweet_id", L, 768),
+                                        ("tweet_qwen", "tweet_id", L, 2048),
+                                        ("image_qwen", "sha256", "sha", 2048)):
+            legacy.execute(f"INSERT INTO {table} ({key}, embedding, model, input_hash)"
+                           " VALUES (%s, %s::vector, 'legacy', 'hash')",
+                           (value, vector_literal([1.0] + [0.0] * (size - 1))))
+        tables = ("tweets", "media", "images", "tweet_ruri", "tweet_qwen", "image_qwen")
+        before = {table: legacy.execute(f"SELECT * FROM {table}").fetchall() for table in tables}
+        db.migrate(legacy)
+        db.migrate(legacy)
+        assert legacy.execute("SELECT bookmarked FROM tweets").fetchall() == [(False,)]
+        for table in tables:
+            after = legacy.execute(f"SELECT * FROM {table}").fetchall()
+            assert ([row[:-1] for row in after] if table == "tweets" else after) == before[table]
+
+
+def test_bookmark_status_counts_saved_union_and_context(conn, data_dir, write_meta):
+    write_meta("likes", L, content="like")
+    write_meta("bookmarks", Q, content="bookmark")
+    write_meta("bookmarks", L, content="both")
+    write_meta("bookmarks", R, quote_id=Q, content="quote")
+    ingest(conn, data_dir)
+    lines = status_lines(conn)
+    assert "liked: 1" in lines
+    assert "bookmarked: 2" in lines
+    assert "saved: 2" in lines
+    assert "quoted: 1" in lines
+    assert "tweets_without_ruri: 2" in lines
+    assert "tweets_without_qwen: 2" in lines
+
+
+def test_load_chains_selects_roots_by_source_and_quotes_keep_bookmarks(conn, data_dir, write_meta):
+    from xlikes.ingest import load_chains
+
+    write_meta("likes", L, content="like")
+    write_meta("bookmarks", Q, content="bookmark")
+    write_meta("bookmarks", R, quote_id=Q, content="quoted")
+    ingest(conn, data_dir)
+    assert load_chains(conn, source="likes")[1] == {L: [L]}
+    assert load_chains(conn, source="bookmarks")[1] == {Q: [Q, R]}
+    assert conn.execute("SELECT liked, bookmarked FROM tweets WHERE id = %s", (R,)).fetchone() == (False, False)
+    (data_dir / "meta" / "bookmarks" / f"{Q}_0.json").unlink()
+    write_meta("quotes", Q, quote_id=L, content="bookmark")
+    ingest(conn, data_dir)
+    assert conn.execute("SELECT liked, bookmarked FROM tweets WHERE id = %s", (Q,)).fetchone() == (False, True)

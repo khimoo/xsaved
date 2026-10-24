@@ -303,3 +303,96 @@ def test_unlimited_candidates_keep_unique_liked_owners_and_exclude_source(conn, 
         related = similar(conn, L, mode, candidates=None)
         assert len(related) == len(set(related))
         assert L not in related and Q not in related
+
+
+def test_search_filters_membership_before_candidate_limit(conn):
+    from xlikes.embed import vector_literal
+    from xlikes.search import fulltext
+
+    others = list(range(L, L + 105))
+    bookmark, both, context = L + 200, L + 201, L + 202
+    for tweet_id in others + [bookmark, both, context]:
+        conn.execute("INSERT INTO tweets (id, liked, bookmarked, metadata, media_count, search_text)"
+                     " VALUES (%s, %s, %s, '{\"content\":\"猫\"}', 1, '猫')",
+                     (tweet_id, tweet_id in others or tweet_id == both, tweet_id in (bookmark, both)))
+        for table, size in (("tweet_ruri", 768), ("tweet_qwen", 2048)):
+            conn.execute(f"INSERT INTO {table} (tweet_id, model, input_hash, embedding)"
+                         " VALUES (%s, 'test', 'test', %s::vector)",
+                         (tweet_id, vector_literal(axis(0 if tweet_id in others else 1, size))))
+        sha = str(tweet_id)
+        conn.execute("INSERT INTO images (sha256) VALUES (%s)", (sha,))
+        conn.execute("INSERT INTO media VALUES (%s, 1, 'test.jpg', 'photo', %s, 1)", (tweet_id, sha))
+        conn.execute("INSERT INTO image_qwen (sha256, model, input_hash, embedding)"
+                     " VALUES (%s, 'test', 'test', %s::vector)",
+                     (sha, vector_literal(axis(0 if tweet_id in others else 1, 2048))))
+    encoders = (lambda _: axis(0, 768), lambda _: axis(0, 2048))
+    for mode in ("ruri", "qwen3vl-text", "qwen3vl-image", "fulltext", "rrf"):
+        assert set(search(conn, "猫", mode, *encoders, source="bookmarks")) == {bookmark, both}
+        assert set(search(conn, "猫", mode, *encoders, source="likes")) <= set(others + [both])
+        assert context not in search(conn, "猫", mode, *encoders, source="all", candidates=None)
+    assert fulltext(conn, "猫", source="bookmarks") == [bookmark, both]
+    for mode in ("ruri", "qwen3vl-text", "qwen3vl-image", "rrf"):
+        assert set(similar(conn, others[0], mode, source="bookmarks")) == {bookmark, both}
+        assert similar(conn, bookmark, mode, source="bookmarks") == [both]
+        assert len(similar(conn, bookmark, mode, source="likes")) == 100
+
+
+def test_similar_uses_filtered_out_origins_full_chain(conn, data_dir, write_meta, write_media):
+    write_meta("likes", L, content="origin", reply_id=Q)
+    write_meta("replies", Q, content="parent")
+    write_meta("quotes", N, quote_id=Q, content="quoted", count=1)
+    write_meta("bookmarks", M, content="target", count=1)
+    write_media(N, 1, b"shared")
+    write_media(M, 1, b"shared")
+    ingest(conn, data_dir)
+    for table, size in (("tweet_ruri", 768), ("tweet_qwen", 2048)):
+        embed_tweets(conn, table, "test", {N: "quoted", M: "target"}, lambda texts: [axis(0, size) for _ in texts])
+    embed_images(conn, data_dir, "test", lambda paths: [axis(0, 2048) for _ in paths])
+    for mode in ("ruri", "qwen3vl-text", "qwen3vl-image", "rrf"):
+        assert similar(conn, L, mode, source="bookmarks") == [M]
+        assert search(conn, "quoted", mode, lambda _: axis(0, 768), lambda _: axis(0, 2048), source="likes") == [L]
+
+
+def test_membership_changes_do_not_repeat_ocr_or_embeddings(conn, data_dir, write_meta, write_media):
+    write_meta("likes", L, content="text", count=1)
+    write_media(L, 1, b"shared")
+    ingest(conn, data_dir)
+    assert run_ocr(conn, data_dir, lambda path: "OCR", engine="test") == 1
+
+    def embed():
+        ruri, qwen = tweet_inputs(conn)
+        return (embed_tweets(conn, "tweet_ruri", "test", ruri, lambda texts: [axis(0, 768) for _ in texts]),
+                embed_tweets(conn, "tweet_qwen", "test", qwen, lambda texts: [axis(0, 2048) for _ in texts]),
+                embed_images(conn, data_dir, "test", lambda paths: [axis(0, 2048) for _ in paths]))
+
+    assert embed() == ((1, []), (1, []), 1)
+    before = conn.execute("SELECT embedded_at FROM tweet_ruri").fetchall()
+    write_meta("bookmarks", L, content="text", count=1)
+    write_meta("bookmarks", M, content="", count=1)
+    write_media(M, 1, b"shared")
+    ingest(conn, data_dir)
+    assert run_ocr(conn, data_dir, lambda path: "OCR", engine="test") == 0
+    assert embed() == ((1, []), (1, []), 0)
+    assert conn.execute("SELECT embedded_at FROM tweet_ruri WHERE tweet_id = %s", (L,)).fetchall() == before
+    assert conn.execute("SELECT count(*) FROM images").fetchone() == (1,)
+    assert conn.execute("SELECT count(*) FROM media").fetchone() == (2,)
+
+
+def test_cli_search_and_similar_source_options(conn, data_dir, write_meta, monkeypatch, capsys):
+    from xlikes import cli
+
+    write_meta("likes", L, content="猫")
+    write_meta("bookmarks", M, content="猫")
+    ingest(conn, data_dir)
+    ruri, _ = tweet_inputs(conn)
+    embed_tweets(conn, "tweet_ruri", "test", ruri, lambda texts: [axis(0, 768) for _ in texts])
+    monkeypatch.setattr(cli, "query_encoders", lambda: (lambda _: axis(0, 768), lambda _: axis(0, 2048)))
+    assert cli.main(["search", "猫", "--mode", "fulltext", "--source", "bookmarks"]) == 0
+    output = capsys.readouterr().out
+    assert f"/status/{M}" in output and f"/status/{L}" not in output
+    assert cli.main(["similar", str(M), "--mode", "ruri", "--source", "likes"]) == 0
+    output = capsys.readouterr().out
+    assert f"/status/{L}" in output and f"/status/{M}" not in output
+    assert cli.main(["search", "猫", "--mode", "fulltext"]) == 0
+    output = capsys.readouterr().out
+    assert f"/status/{M}" in output and f"/status/{L}" in output

@@ -1,4 +1,4 @@
-"""いいねの検索と似たツイートの検索を、ブラウザから使う Web UI。"""
+"""保存ツイートの検索と似たツイートの検索を、ブラウザから使う Web UI。"""
 import html
 import json
 import mimetypes
@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 import psycopg
 
+from .ingest import root_condition
 from .search import search, similar
 
 LIMIT = 20
@@ -30,7 +31,8 @@ REPLY_MAX_DEPTH = 10000
 
 STYLE = """
 body { font-family: sans-serif; margin: 0 auto; padding: 1rem; line-height: 1.5; }
-form { display: flex; gap: .5rem; max-width: 46rem; margin-bottom: 1rem; }
+form { display: flex; flex-wrap: wrap; gap: .5rem; max-width: 46rem; margin-bottom: 1rem; }
+form button { white-space: nowrap; }
 input[name=q] { flex: 1; min-width: 12rem; padding: .4rem; font-size: 1rem; }
 .columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr)); gap: 1.5rem; align-items: start; }
 .columns section { display: flex; flex-direction: column; min-height: 0; }
@@ -81,19 +83,22 @@ document.querySelectorAll('[data-result]').forEach(pane => {
 
 class ResultCache:
     def __init__(self):
-        self.pages: OrderedDict[str, dict[str, list[int]]] = OrderedDict()
+        self.pages: OrderedDict[str, tuple[dict[str, list[int]], str]] = OrderedDict()
 
-    def add(self, rankings: dict[str, list[int]]) -> str:
+    def add(self, rankings: dict[str, list[int]], source: str = "all") -> str:
         token = secrets.token_urlsafe(32)
-        self.pages[token] = rankings
+        self.pages[token] = (rankings, source)
         if len(self.pages) > 8:
             self.pages.popitem(last=False)
         return token
 
     def get(self, token: str) -> dict[str, list[int]]:
-        rankings = self.pages[token]
+        rankings, _ = self.pages[token]
         self.pages.move_to_end(token)
         return rankings
+
+    def source(self, token: str) -> str:
+        return self.pages[token][1]
 
 
 def more_results(conn: psycopg.Connection, cache: ResultCache, params: dict[str, str]) -> dict:
@@ -112,7 +117,7 @@ def more_results(conn: psycopg.Connection, cache: ResultCache, params: dict[str,
         raise ValueError("表示位置が範囲外です。")
     next_offset = min(offset + LIMIT, len(found))
     cards = load_cards(conn, found[offset:next_offset]) if offset < next_offset else []
-    return {"html": "".join(render_card(card) for card in cards),
+    return {"html": "".join(render_card(card, source=cache.source(params["result"])) for card in cards),
             "next_offset": next_offset, "total": len(found)}
 
 
@@ -187,21 +192,24 @@ def render_tweet(tweet: dict) -> str:
             f'<p>{e(tweet["content"])}</p>' + (f'<div class="media">{items}</div>' if items else ""))
 
 
-def render_card(card: dict) -> str:
+def render_card(card: dict, *, source: str = "all") -> str:
     liked, *quoted = card["chain"]
-    link = "/?" + urlencode({"similar": liked["id"]})
+    link_params = {"similar": liked["id"]}
+    if source != "all":
+        link_params["source"] = source
+    link = "/?" + urlencode(link_params)
     thread = "".join(f'<div class="thread">{render_tweet(t)}</div>' for t in card["thread"])
     quotes = "".join(f"<blockquote>{render_tweet(t)}</blockquote>" for t in quoted)
     return f'<article>{thread}{render_tweet(liked)}{quotes}<a href="{link}">似たツイート</a></article>'
 
 
 def render_column(conn: psycopg.Connection, title: str, find: Callable[[], list[int]],
-                  *, rankings: dict[str, list[int]] | None = None, mode: str = "", token: str = "") -> str:
+                  *, rankings: dict[str, list[int]] | None = None, mode: str = "", token: str = "", source: str = "all") -> str:
     # 一つの方法が失敗しても（夜間の処理と重なった GPU のメモリ不足など）、ほかの列は表示する。
     try:
         found = list(dict.fromkeys(find()))
         initial = load_cards(conn, found[:LIMIT])
-        cards = "".join(render_card(card) for card in initial) or "<p>見つかりませんでした。</p>"
+        cards = "".join(render_card(card, source=source) for card in initial) or "<p>見つかりませんでした。</p>"
         if rankings is not None:
             rankings[mode] = found
     except Exception as e:
@@ -220,27 +228,35 @@ def render_column(conn: psycopg.Connection, title: str, find: Callable[[], list[
 def render_page(conn: psycopg.Connection, params: dict[str, str],
                 encode_ruri: Callable[[str], list[float]], encode_qwen: Callable[[str], list[float]],
                 result_cache: ResultCache | None = None) -> str:
+    source = params.get("source", "all")
+    root_condition(source)
     query = params.get("q", "").strip()
+    show_similar = not query and params.get("similar", "").isdigit()
     heading, columns = "", ""
     cache = result_cache if result_cache is not None else ResultCache()
     rankings: dict[str, list[int]] = {}
-    token = cache.add(rankings) if query or params.get("similar", "").isdigit() else ""
-    if params.get("similar", "").isdigit():
-        source = int(params["similar"])
-        heading = "".join(f"<h2>似たツイート</h2>{render_card(c)}" for c in load_cards(conn, [source]))
+    token = cache.add(rankings, source) if query or show_similar else ""
+    if show_similar:
+        origin = int(params["similar"])
+        heading = "".join(f"<h2>似たツイート</h2>{render_card(c, source=source)}" for c in load_cards(conn, [origin]))
         # 全文検索は、起点にする文字列がないので使わない。
-        columns = "".join(render_column(conn, title, lambda mode=mode: similar(conn, source, mode, candidates=None),
-                                        rankings=rankings, mode=mode, token=token)
+        columns = "".join(render_column(conn, title, lambda mode=mode: similar(conn, origin, mode, source=source, candidates=None),
+                                        rankings=rankings, mode=mode, token=token, source=source)
                           for mode, title in COLUMNS if mode != "fulltext")
     elif query:
         columns = "".join(
             render_column(conn, title, lambda mode=mode: search(
-                conn, query, mode, encode_ruri, encode_qwen, candidates=None),
-                          rankings=rankings, mode=mode, token=token)
+                conn, query, mode, encode_ruri, encode_qwen, source=source, candidates=None),
+                          rankings=rankings, mode=mode, token=token, source=source)
             for mode, title in COLUMNS)
+    options = "".join(f'<option value="{value}"' + (' selected' if source == value else '') + f'>{label}</option>'
+                      for value, label in (("all", "すべて"), ("likes", "いいね"), ("bookmarks", "ブックマーク")))
+    # 類似検索の画面で検索対象だけを変えたときは、同じ起点で検索し直す。
+    origin_input = f'<input type="hidden" name="similar" value="{origin}">' if show_similar else ""
     return (f'<!doctype html><html lang="ja"><meta charset="utf-8">'
-            f'<meta name="viewport" content="width=device-width, initial-scale=1"><title>X のいいね</title>'
+            f'<meta name="viewport" content="width=device-width, initial-scale=1"><title>X の保存ツイート</title>'
             f"<style>{STYLE}</style><form><input name=q value=\"{html.escape(query)}\" placeholder=\"検索\">"
+            f'<label>検索対象<select name="source">{options}</select></label>{origin_input}'
             f"<button>検索</button></form>{heading}<div class=columns>{columns}</div><script>{SCRIPT}</script></html>")
 
 
@@ -287,8 +303,12 @@ def serve(conn: psycopg.Connection, data_dir: Path, host: str, port: int,
             if url.path != "/":
                 self.send_error(404)
                 return
-            params = {k: v[0] for k, v in parse_qs(url.query).items()}
-            page = render_page(conn, params, encode_ruri, encode_qwen, result_cache).encode("utf-8")
+            params = {k: v[0] for k, v in parse_qs(url.query, keep_blank_values=True).items()}
+            try:
+                page = render_page(conn, params, encode_ruri, encode_qwen, result_cache).encode("utf-8")
+            except ValueError as e:
+                self.send_error(400, explain=str(e))
+                return
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(page)))

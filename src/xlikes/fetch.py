@@ -9,8 +9,10 @@ import psycopg
 from . import db
 from .ingest import parse_name
 
-# いいね欄は新しい順に並ぶので、取得済みのファイルがこの数だけ続いたら、それより古い分は取得済みとみなして止める。
+# いいね欄とブックマーク欄は新しい順に並ぶので、取得済みのツイートがこの数だけ続いたら、それより古い分は取得済みとみなして止める。
 ABORT_AFTER = 20
+# 取得済みとみなすツイートの、メタデータの置き場所。like.js から取得したツイートもいいねに含める。
+TIMELINES = {"likes": ("likes", "likejs"), "bookmarks": ("bookmarks",)}
 
 # アカウントのロックや回線の切断が起きると、gallery-dl はそれ以降のツイートをすべて取得できない。
 # 末尾にこの件数だけ失敗が続いたら途中で止まったとみなし、その失敗は取得できないものとして記録しない。
@@ -36,6 +38,14 @@ def write_config(path: Path, data_dir: Path, source: str, skip) -> None:
             },
         },
     }
+    if source in TIMELINES:
+        # メディアはいいねとブックマークで共有するので、もう一方で取得済みのファイルまで数えると、
+        # 新しく所属したツイートが続いただけで止まる。打ち切りに数えるのは、この所属で既知のツイートだけにする。
+        known = {parsed[0] for directory in TIMELINES[source]
+                 for path in (data_dir / "meta" / directory).glob("*_0.json")
+                 if (parsed := parse_name(path.stem)) is not None}
+        ids = "{" + ", ".join(map(str, sorted(known))) + "}"
+        config["extractor"]["skip-filter"] = f"not quote_id and tweet_id in {ids}" if known else "False"
     path.write_text(json.dumps(config), encoding="utf-8")
 
 
@@ -74,11 +84,19 @@ def record_fetches(conn: psycopg.Connection, table: str, tweet_ids: list[int], f
         )
 
 
-def fetch_likes(conn: psycopg.Connection, data_dir: Path, user: str) -> int:
-    run_id = db.start_run(conn, "fetch-likes")
-    returncode = run_gallery_dl(data_dir, "likes", [f"https://x.com/{user}/likes"], skip=f"abort:{ABORT_AFTER}")
+def fetch_timeline(conn: psycopg.Connection, data_dir: Path, source: str, url: str) -> int:
+    run_id = db.start_run(conn, f"fetch-{source}")
+    returncode = run_gallery_dl(data_dir, source, [url], skip=f"abort:{ABORT_AFTER}")
     db.finish_run(conn, run_id, error=None if returncode == 0 else f"gallery-dl exited with {returncode}")
     return returncode
+
+
+def fetch_likes(conn: psycopg.Connection, data_dir: Path, user: str) -> int:
+    return fetch_timeline(conn, data_dir, "likes", f"https://x.com/{user}/likes")
+
+
+def fetch_bookmarks(conn: psycopg.Connection, data_dir: Path) -> int:
+    return fetch_timeline(conn, data_dir, "bookmarks", "https://x.com/i/bookmarks")
 
 
 def quotes_to_fetch(conn: psycopg.Connection, data_dir: Path) -> list[int]:
@@ -110,7 +128,6 @@ def fetch_quotes(conn: psycopg.Connection, data_dir: Path) -> tuple[list[int], b
 
 
 def replies_to_fetch(conn: psycopg.Connection, data_dir: Path) -> list[int]:
-    """いいねしたツイートと登録済みの返信先のうち、返信先がまだないものの、返信先の ID を返す。"""
     # 登録前に中断した分は、メタデータが書き出されていれば取り直さない。
     written = set()
     for path in (data_dir / "meta" / "replies").glob("*.json"):
@@ -120,7 +137,7 @@ def replies_to_fetch(conn: psycopg.Connection, data_dir: Path) -> list[int]:
     rows = conn.execute(
         """
         SELECT DISTINCT (t.metadata->>'reply_id')::bigint FROM tweets t
-        WHERE (t.liked OR EXISTS (SELECT 1 FROM replies r WHERE r.replied_id = t.id))
+        WHERE (t.liked OR t.bookmarked OR EXISTS (SELECT 1 FROM replies r WHERE r.replied_id = t.id))
           AND coalesce((t.metadata->>'reply_id')::bigint, 0) > 0
           AND NOT EXISTS (SELECT 1 FROM tweets p WHERE p.id = (t.metadata->>'reply_id')::bigint)
           AND NOT EXISTS (SELECT 1 FROM reply_fetches f WHERE f.tweet_id = (t.metadata->>'reply_id')::bigint)

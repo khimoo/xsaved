@@ -80,3 +80,32 @@ def test_delete_removes_reply_parents_unless_another_like_needs_them(conn, data_
     assert {t for (t,) in conn.execute("SELECT id FROM tweets")} == {B, P, R}
     assert cli.main(["delete", str(B)]) == 0
     assert conn.execute("SELECT count(*) FROM tweets").fetchone() == (0,)
+
+
+def test_delete_preserves_other_bookmark_root_and_shared_context(conn, data_dir, write_meta, write_media):
+    write_meta("likes", L, content="like", reply_id=Q)
+    write_meta("bookmarks", M, content="bookmark", reply_id=Q)
+    write_meta("bookmarks", Q, content="bookmarked parent", reply_id=R)
+    write_meta("replies", R, content="shared context", count=1)
+    write_media(R, 1, b"shared")
+    ingest(conn, data_dir)
+    assert cli.main(["delete", str(L)]) == 0
+    assert ids(conn) == {M, Q, R}
+    assert (data_dir / "media" / f"{R}_1.jpg").exists()
+    ingest(conn, data_dir)
+    assert ids(conn) == {M, Q, R}
+    assert cli.main(["delete", str(M)]) == 0
+    assert ids(conn) == {Q, R}
+    assert cli.main(["delete", str(Q)]) == 0
+    assert ids(conn) == set()
+
+
+def test_delete_dual_membership_removes_entire_local_tweet(conn, data_dir, write_meta):
+    write_meta("likes", L, content="both")
+    write_meta("bookmarks", L, content="both")
+    ingest(conn, data_dir)
+    assert cli.main(["delete", str(L)]) == 0
+    assert ids(conn) == set()
+    assert list((data_dir / "meta").glob("*/*.json")) == []
+    ingest(conn, data_dir)
+    assert ids(conn) == set()

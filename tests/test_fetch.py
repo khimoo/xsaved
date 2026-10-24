@@ -9,6 +9,7 @@ from xlikes.fetch import ABORT_AFTER, STOPPED_AFTER
 
 L, Q, R, S = (1_900_000_000_000_000_040 + i for i in range(4))
 LIKES_URL = "https://x.com/someone/likes"
+BOOKMARKS_URL = "https://x.com/i/bookmarks"
 
 
 def status_url(tweet_id):
@@ -30,7 +31,8 @@ def gallery_dl(tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_GDL_SCENARIO", str(scenario))
 
     def configure(entries):
-        scenario.write_text(json.dumps(entries), encoding="utf-8")
+        # sync はブックマーク欄も取得するので、シナリオになければ空のブックマーク欄を返す。
+        scenario.write_text(json.dumps({BOOKMARKS_URL: {"returncode": 0, "tweets": []}, **entries}), encoding="utf-8")
         return lambda: [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
     return configure
 
@@ -81,7 +83,8 @@ def test_sync_follows_quote_chain_once(conn, data_dir, gallery_dl):
 
     # R は Q の取得で連鎖の終わりまで辿られているので、二度目の同期では引用元を取り直さない。
     assert cli.main(["sync"]) == 0
-    assert [call["urls"] for call in calls()] == [[LIKES_URL], [status_url(Q)], [LIKES_URL]]
+    assert [call["urls"] for call in calls()] == [
+        [LIKES_URL], [BOOKMARKS_URL], [status_url(Q)], [LIKES_URL], [BOOKMARKS_URL]]
 
 
 def test_unavailable_quote_is_not_retried(conn, data_dir, gallery_dl):
@@ -92,7 +95,8 @@ def test_unavailable_quote_is_not_retried(conn, data_dir, gallery_dl):
     assert cli.main(["sync"]) == 0
 
     assert conn.execute("SELECT tweet_id, ok FROM quote_fetches").fetchall() == [(Q, False)]
-    assert [call["urls"] for call in calls()] == [[LIKES_URL], [status_url(Q)], [LIKES_URL]]
+    assert [call["urls"] for call in calls()] == [
+        [LIKES_URL], [BOOKMARKS_URL], [status_url(Q)], [LIKES_URL], [BOOKMARKS_URL]]
 
 
 def test_fetch_likejs_skips_known_likes(conn, data_dir, gallery_dl, tmp_path):
@@ -182,7 +186,7 @@ def test_sync_follows_replies_to_the_root_once(conn, data_dir, gallery_dl):
 
     assert cli.main(["sync"]) == 0
     urls = [call["urls"] for call in calls()]
-    assert urls[:3] == [[LIKES_URL], [status_url(R)], [status_url(S)]]
+    assert urls[:4] == [[LIKES_URL], [BOOKMARKS_URL], [status_url(R)], [status_url(S)]]
     assert urls.count([status_url(R)]) == 1 and urls.count([status_url(S)]) == 1
 
 
@@ -193,4 +197,84 @@ def test_unavailable_reply_parent_is_not_retried(conn, data_dir, gallery_dl):
     assert cli.main(["sync"]) == 0
 
     assert conn.execute("SELECT tweet_id, ok FROM reply_fetches").fetchall() == [(R, False)]
-    assert [call["urls"] for call in calls()] == [[LIKES_URL], [status_url(R)], [LIKES_URL]]
+    assert [call["urls"] for call in calls()] == [
+        [LIKES_URL], [BOOKMARKS_URL], [status_url(R)], [LIKES_URL], [BOOKMARKS_URL]]
+
+
+
+@pytest.mark.parametrize("failed", ["likes", "bookmarks", None])
+def test_sync_fetches_both_timelines_and_ingests_even_if_one_fails(conn, data_dir, gallery_dl, failed):
+    calls = gallery_dl({
+        LIKES_URL: {"returncode": 4 if failed == "likes" else 0, "tweets": [{"tweet_id": L, "content": "like"}]},
+        BOOKMARKS_URL: {"returncode": 4 if failed == "bookmarks" else 0,
+                        "tweets": [{"tweet_id": Q, "content": "bookmark", "reply_id": R}]},
+        status_url(R): {"returncode": 0, "tweets": [{"tweet_id": R, "content": "parent"}]},
+    })
+    assert cli.main(["sync"]) == (0 if failed is None else 1)
+    assert conn.execute("SELECT liked, bookmarked FROM tweets WHERE id = %s", (L,)).fetchone() == (True, False)
+    assert conn.execute("SELECT liked, bookmarked, search_text FROM tweets WHERE id = %s", (Q,)).fetchone() == (
+        False, True, "bookmark\nparent")
+    assert [call["urls"] for call in calls()] == [[LIKES_URL], [BOOKMARKS_URL], [status_url(R)]]
+    assert conn.execute("SELECT ok FROM runs WHERE kind = 'fetch-bookmarks'").fetchone() == (failed != "bookmarks",)
+
+
+def test_skip_filter_counts_only_tweets_saved_from_the_same_timeline(conn, data_dir, write_meta, gallery_dl, monkeypatch):
+    write_meta("likes", L)
+    write_meta("likejs", R)
+    write_meta("bookmarks", Q)
+    write_meta("bookmarks", S, quote_id=Q)
+    (data_dir / "meta" / "bookmarks" / "bad_0.json").write_text("{}")
+    calls = gallery_dl({LIKES_URL: {"returncode": 0, "tweets": []}})
+    # ブックマーク欄はクッキーのアカウントのものなので、ユーザー名は要らない。
+    monkeypatch.delenv("XLIKES_X_USER")
+    assert cli.main(["fetch", "bookmarks"]) == 0
+    monkeypatch.setenv("XLIKES_X_USER", "someone")
+    assert cli.main(["fetch", "likes"]) == 0
+    for call, known in zip(calls(), ({Q}, {L, R}), strict=True):
+        assert call["config"]["extractor"]["skip"] == f"abort:{ABORT_AFTER}"
+        expression = call["config"]["extractor"]["skip-filter"]
+        for tweet_id in (L, Q, R, S):
+            assert bool(eval(expression, {"__builtins__": {}}, {"tweet_id": tweet_id, "quote_id": 0})) == (tweet_id in known)
+            assert not eval(expression, {"__builtins__": {}}, {"tweet_id": tweet_id, "quote_id": Q})
+
+
+@pytest.mark.parametrize("source,other", [("likes", "bookmarks"), ("bookmarks", "likes")])
+def test_media_saved_by_the_other_timeline_does_not_stop_the_fetch(conn, data_dir, write_meta, gallery_dl, source, other):
+    from xlikes.ingest import ingest
+
+    new = list(range(L, L + ABORT_AFTER + 5))
+    known = list(range(L + 100, L + 100 + ABORT_AFTER))
+    older = L + 200
+    for tweet_id in new:
+        write_meta(other, tweet_id, content="shared")
+    for tweet_id in known:
+        write_meta(source, tweet_id, content="known")
+    url = LIKES_URL if source == "likes" else BOOKMARKS_URL
+    gallery_dl({url: {"returncode": 0, "tweets": [
+        {"tweet_id": tweet_id, "content": "shared", "skipped": True} for tweet_id in new + known + [older]]}})
+    assert cli.main(["fetch", source]) == 0
+    ingest(conn, data_dir)
+    assert conn.execute("SELECT count(*) FROM tweets WHERE liked AND bookmarked").fetchone() == (len(new),)
+    assert not (data_dir / "meta" / source / f"{older}_0.json").exists()
+
+
+def test_first_fetch_of_a_timeline_never_aborts(conn, data_dir, gallery_dl):
+    calls = gallery_dl({})
+    assert cli.main(["fetch", "bookmarks"]) == 0
+    assert calls()[0]["config"]["extractor"]["skip-filter"] == "False"
+
+
+def test_sync_follows_quotes_and_replies_of_bookmarks(conn, data_dir, gallery_dl):
+    calls = gallery_dl({
+        LIKES_URL: {"returncode": 0, "tweets": []},
+        BOOKMARKS_URL: {"returncode": 0, "tweets": [
+            {"tweet_id": L, "content": "bookmark", "reply_id": R},
+            {"tweet_id": Q, "quote_id": L, "content": "quoted"}]},
+        status_url(R): {"returncode": 0, "tweets": [{"tweet_id": R, "content": "parent"}]},
+        status_url(Q): {"returncode": 0, "tweets": [
+            {"tweet_id": Q, "content": "quoted"}, {"tweet_id": S, "quote_id": Q, "content": "deep"}]},
+    })
+    assert cli.main(["sync"]) == 0
+    assert conn.execute("SELECT liked, bookmarked, search_text FROM tweets WHERE id = %s", (L,)).fetchone() == (
+        False, True, "bookmark\nquoted\ndeep\nparent")
+    assert [call["urls"] for call in calls()] == [[LIKES_URL], [BOOKMARKS_URL], [status_url(R)], [status_url(Q)]]
