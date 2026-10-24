@@ -7,9 +7,10 @@
 - [ ] 取得と登録を、ML の依存なしで動かせるようにする。
   - flake_public の `xsaved` コマンドは、`sync`、`migrate`、`status` も `--extra ml` 付きで実行するので、ROCm 版 torch などの取得や更新で問題が起きると、ツイートの保存まで止まる。
   - uv.lock は一つのまま、取得と登録用の venv と ML 用の venv を分ける。テストは取得と登録用の依存で動かす。
-- [ ] 本番用の checkout と開発用の checkout を分ける。
-  - 定期実行は開発中の checkout をそのまま実行し、起動時に `migrate` も実行するので、未コミットの変更が保存済みのデータに作用する。
-  - 本番の版を進めるのは、定期実行を止めてバックアップを取ったあとだけにする。開発用の worktree には別の venv と DB を使う。
+- [ ] 本番用の checkout と開発用の checkout の分離を仕上げる。
+  - flake_public では、定期実行が本番用の checkout（`~/.local/share/xsaved-app`）を実行し、開発用の checkout（`~/sagyo/xsaved`）と分けた。本番の版は、flake_public の docs/howtouse/xsaved.md の「本番の版を進める」の手順で手で進めている。
+  - 定期実行の処理が終わるのを待ち、定期実行を止め、バックアップを取ってから本番用の checkout を進める、までを一つのコマンドにする。
+  - 開発用の checkout で CLI を動かすときに、本番の venv と DB を使わないようにする（`xsaved-env` は本番の venv、DB、データの場所を設定する）。
 - [ ] バックアップから復元できることを確かめられるようにする（主に flake_public の `xsaved-backup` と復元手順）。
   - 復元手順は timer しか止めず、実行中のサービスや手動の CLI を止めていない。
   - `xsaved-backup` は DB のダンプとファイルを別々の時点で取るので、二つが同じ時点の状態にならない。書き込みを止めてから取る。
