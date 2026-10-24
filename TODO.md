@@ -4,15 +4,8 @@
   - gallery-dl 1.32.1 でブックマーク欄を辿ると、2,387 件でエラーなく終わった。ブックマークは約 10,000 件あるはずで、差の理由は分かっていない。
   - 2026-10-21 に取得した公式アーカイブには、ブックマークのデータも目録の項目もなかった。
   - 公式 X API にはブックマークを返すエンドポイントがある。App とユーザー認証が要り、従量課金なので、少数件で権限と料金を確かめてからページ送りを試す。
-- [ ] 取得と登録を、ML の依存なしで動かせるようにする。
-  - flake_public の `xsaved` コマンドは、`sync`、`migrate`、`status` も `--extra ml` 付きで実行するので、ROCm 版 torch などの取得や更新で問題が起きると、ツイートの保存まで止まる。
-  - uv.lock は一つのまま、取得と登録用の venv と ML 用の venv を分ける。テストは取得と登録用の依存で動かす。
-- [ ] 本番用の checkout と開発用の checkout の分離を仕上げる。
-  - flake_public では、定期実行が本番用の checkout（`~/.local/share/xsaved-app`）を実行し、開発用の checkout（`~/sagyo/xsaved`）と分けた。本番用の checkout は、flake_public の docs/howtouse/xsaved.md の「本番用のチェックアウトを更新する」の手順で手で更新している。
-  - 定期実行の処理が終わるのを待ち、定期実行を止め、バックアップを取ってから本番用の checkout を更新する、までを一つのコマンドにする。
-  - 開発用の checkout で CLI を動かすときに、本番の venv と DB を使わないようにする（`xsaved-env` は本番の venv、DB、データの場所を設定する）。
-- [ ] バックアップから復元できることを確かめられるようにする（主に flake_public の `xsaved-backup` と復元手順）。
-  - 復元手順は timer しか止めず、実行中のサービスや手動の CLI を止めていない。
-  - `xsaved-backup` は DB のダンプとファイルを別々の時点で取るので、二つが同じ時点の状態にならない。書き込みを止めてから取る。
-  - 隔離した DB とディレクトリへの復元を試し、本文、画像、動画、引用関係、検索まで確かめる。バックアップにアプリの commit と flake の revision を残す。
-  - 埋め込みモデルは配布元が消すと再取得できないので、モデルのファイルもバックアップの対象にするか決める。
+- [ ] テストを uv の依存で動かす。
+  - 今のテストは Nix の python3 の psycopg と pytest で動き、uv.lock の psycopg と版がずれる。
+  - pytest を uv の dev 依存グループに入れ、本番の `xsaved` コマンドは dev グループを入れないようにする。テスト用の Postgres（pgvector と PGroonga）の渡し方は未定（Astra の案は flake_public の devShell）。
+- [ ] 開発用の checkout で CLI を動かすときに、本番の venv と DB を使わないようにする。
+  - flake_public の `xsaved-env` は本番の venv、DB、データの場所を設定するので、開発用の checkout をその中で動かすと本番のデータに書き込む。
