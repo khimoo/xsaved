@@ -5,7 +5,18 @@ from pathlib import Path
 
 from . import db
 from .delete import DeleteError, delete
-from .fetch import fetch_bookmarks, fetch_likejs, fetch_likes, fetch_quotes, fetch_replies
+from .fetch import (
+    fetch_bookmarks,
+    fetch_liked_statuses,
+    fetch_likejs,
+    fetch_likes,
+    fetch_missing_media,
+    fetch_quotes,
+    fetch_replies,
+    forget_unavailable_context,
+    incomplete_media,
+    unavailable_likes,
+)
 from .ingest import ingest
 from .search import SEARCH_MODES, SIMILAR_MODES, describe, search, similar
 from .status import status_lines
@@ -67,6 +78,23 @@ def sync(conn, data_dir: Path) -> int:
     return 0 if fetched and ok else 1
 
 
+def retry(conn, data_dir: Path) -> int:
+    """取得できなかったいいね、返信先、引用元と、欠けたメディアを取得し直す。"""
+    requested, missing, stopped = fetch_liked_statuses(conn, data_dir, unavailable_likes(conn))
+    print(f"like.js: requested {len(requested)}, not available {len(missing)}")
+    report_stop(stopped)
+    forget_unavailable_context(conn)
+    ok = run_ingest(conn, data_dir) and follow_replies(conn, data_dir)
+    if ok:
+        stopped = report_quotes(*fetch_quotes(conn, data_dir)) or stopped
+        ok = run_ingest(conn, data_dir)
+    if ok:
+        requested = fetch_missing_media(conn, data_dir)
+        ok = run_ingest(conn, data_dir)
+        print(f"media: requested {len(requested)} tweets, still incomplete {len(incomplete_media(conn))}")
+    return 0 if ok and not stopped else 1
+
+
 def query_encoders():
     """検索のクエリを埋め込む関数を返す。モデルは最初に使うときに読み込む。"""
     from .embed import RURI, TextOnly, hold_gpu_lock, load_model, load_qwen
@@ -105,6 +133,7 @@ def main(argv: list[str] | None = None) -> int:
     likejs_parser.add_argument("paths", nargs="+", type=Path)
     likejs_parser.add_argument("--limit", type=int, help="request at most this many tweets")
     commands.add_parser("ingest", help="register gallery-dl metadata and media in the database")
+    commands.add_parser("retry", help="fetch unavailable likes, replied-to and quoted tweets and missing media again")
     commands.add_parser("sync", help="fetch likes and bookmarks, ingest, fetch replies and quotes and ingest again")
     delete_parser = commands.add_parser("delete", help="delete saved tweets from the database and disk")
     delete_parser.add_argument("tweet_ids", nargs="+", type=int)
@@ -165,6 +194,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if run_ingest(conn, data_dir) else 1
         if args.command == "sync":
             return sync(conn, data_dir)
+        if args.command == "retry":
+            return retry(conn, data_dir)
         if args.command == "ocr":
             from .ocr import rapidocr_reader, run_ocr
 

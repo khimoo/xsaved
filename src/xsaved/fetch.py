@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -180,8 +181,12 @@ def likejs_to_fetch(conn: psycopg.Connection, data_dir: Path, paths: list[Path])
 def fetch_likejs(
     conn: psycopg.Connection, data_dir: Path, paths: list[Path], limit: int | None = None
 ) -> tuple[list[int], list[int], bool]:
+    return fetch_liked_statuses(conn, data_dir, likejs_to_fetch(conn, data_dir, paths)[:limit])
+
+
+def fetch_liked_statuses(conn: psycopg.Connection, data_dir: Path, tweet_ids: list[int]) -> tuple[list[int], list[int], bool]:
+    """like.js にあるいいねを一件ずつ取得し、取得できたかを likejs_fetches に記録する。"""
     run_id = db.start_run(conn, "fetch-likejs")
-    tweet_ids = likejs_to_fetch(conn, data_dir, paths)[:limit]
     if tweet_ids:
         run_gallery_dl(data_dir, "likejs", [f"https://x.com/i/status/{t}" for t in tweet_ids])
     fetched = {t for t in tweet_ids if (data_dir / "meta" / "likejs" / f"{t}_0.json").exists()}
@@ -189,3 +194,34 @@ def fetch_likejs(
     record_fetches(conn, "likejs_fetches", settled, fetched)
     db.finish_run(conn, run_id, error="gallery-dl stopped partway" if stopped else None)
     return tweet_ids, [t for t in settled if t not in fetched], stopped
+
+
+def unavailable_likes(conn: psycopg.Connection) -> list[int]:
+    return [t for (t,) in conn.execute("SELECT tweet_id FROM likejs_fetches WHERE NOT ok ORDER BY tweet_id")]
+
+
+def forget_unavailable_context(conn: psycopg.Connection) -> None:
+    """取得できなかった引用元と返信先の記録を消し、次の取得でもう一度要求させる。"""
+    with conn.transaction():
+        conn.execute("DELETE FROM quote_fetches WHERE NOT ok")
+        conn.execute("DELETE FROM reply_fetches WHERE NOT ok")
+
+
+def incomplete_media(conn: psycopg.Connection) -> list[int]:
+    return [t for (t,) in conn.execute(
+        "SELECT t.id FROM tweets t WHERE (SELECT count(*) FROM media m WHERE m.tweet_id = t.id) < t.media_count"
+        " ORDER BY t.id"
+    )]
+
+
+def fetch_missing_media(conn: psycopg.Connection, data_dir: Path) -> list[int]:
+    """ファイルが欠けているツイートを取得し直して、欠けたファイルを保存する。取得を試したツイートを返す。"""
+    run_id = db.start_run(conn, "fetch-media")
+    tweet_ids = incomplete_media(conn)
+    if tweet_ids:
+        run_gallery_dl(data_dir, "retry-media", [f"https://x.com/i/status/{t}" for t in tweet_ids])
+        # 所属と本文は DB にあり、このとき書き出されたメタデータを読む処理はない（ingest は SOURCES の
+        # ディレクトリだけを読む）ので、残さずに消す。
+        shutil.rmtree(data_dir / "meta" / "retry-media", ignore_errors=True)
+    db.finish_run(conn, run_id)
+    return tweet_ids

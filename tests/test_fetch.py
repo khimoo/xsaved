@@ -278,3 +278,37 @@ def test_sync_follows_quotes_and_replies_of_bookmarks(conn, data_dir, gallery_dl
     assert conn.execute("SELECT liked, bookmarked, search_text FROM tweets WHERE id = %s", (L,)).fetchone() == (
         False, True, "bookmark\nquoted\ndeep\nparent")
     assert [call["urls"] for call in calls()] == [[LIKES_URL], [BOOKMARKS_URL], [status_url(R)], [status_url(Q)]]
+
+
+def test_retry_requests_unavailable_likes_and_reply_parents_again(conn, data_dir, gallery_dl, tmp_path):
+    calls = gallery_dl({LIKES_URL: {"returncode": 0, "tweets": [{"tweet_id": L, "reply_id": R, "content": "返信"}]}})
+    assert cli.main(["sync"]) == 0
+    assert cli.main(["fetch", "likejs", str(write_likejs(tmp_path / "like.js", [S]))]) == 0
+    before = len(calls())
+    assert conn.execute("SELECT tweet_id, ok FROM reply_fetches").fetchall() == [(R, False)]
+    assert conn.execute("SELECT tweet_id, ok FROM likejs_fetches").fetchall() == [(S, False)]
+
+    calls = gallery_dl({
+        status_url(R): {"returncode": 0, "tweets": [{"tweet_id": R, "content": "返信先"}]},
+        status_url(S): {"returncode": 0, "tweets": [{"tweet_id": S, "content": "古いいいね"}]},
+    })
+    assert cli.main(["retry"]) == 0
+    assert [call["urls"] for call in calls()[before:]] == [[status_url(S)], [status_url(R)]]
+    assert conn.execute("SELECT tweet_id, ok FROM reply_fetches").fetchall() == [(R, True)]
+    assert conn.execute("SELECT tweet_id, ok FROM likejs_fetches").fetchall() == [(S, True)]
+    assert ids(conn, True) == {L, S}
+    assert conn.execute("SELECT search_text FROM tweets WHERE id = %s", (L,)).fetchone() == ("返信\n返信先",)
+
+
+def test_retry_downloads_missing_media_without_keeping_its_metadata(conn, data_dir, write_meta, gallery_dl):
+    from xsaved.ingest import ingest
+
+    write_meta("bookmarks", L, count=1)
+    ingest(conn, data_dir)
+    calls = gallery_dl({status_url(L): {"returncode": 0, "tweets": [{"tweet_id": L, "count": 1, "media": "photo"}]}})
+    assert cli.main(["retry"]) == 0
+    assert [call["urls"] for call in calls()] == [[status_url(L)]]
+    assert conn.execute("SELECT num, path FROM media WHERE tweet_id = %s", (L,)).fetchall() == [(1, f"{L}_1.jpg")]
+    assert not (data_dir / "meta" / "retry-media").exists()
+    assert cli.main(["retry"]) == 0
+    assert len(calls()) == 1

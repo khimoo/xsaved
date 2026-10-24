@@ -25,6 +25,10 @@ for url in urls:
         meta_dir.mkdir(parents=True, exist_ok=True)
         meta = {"quote_id": 0, "content": "", "count": 0, **tweet}
         (meta_dir / f"{meta['tweet_id']}_{meta['quote_id']}.json").write_text(json.dumps(meta), encoding="utf-8")
+        if "media" in tweet:
+            media = Path(args[args.index("-d") + 1]) / f"{meta['tweet_id']}_1.jpg"
+            if not media.exists():
+                media.write_text(tweet["media"], encoding="utf-8")
         # skipped は、ファイルを取得済みとして飛ばしたツイート。skip-filter を満たすものだけを数え、abort の数で止まる。
         if tweet.get("skipped") and eval(config["extractor"].get("skip-filter", "True"), {"__builtins__": {}}, meta):
             skipped += 1

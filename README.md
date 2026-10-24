@@ -19,9 +19,10 @@ python -m xsaved sync                  いいね欄とブックマーク欄の�
 python -m xsaved fetch likes           いいね欄を、いいねで取得済みのツイートが 20 件続くまで取得する
 python -m xsaved fetch bookmarks       ブックマーク欄を、ブックマークで取得済みのツイートが 20 件続くまで取得する
 python -m xsaved fetch quotes          引用元を取得し直して、その先の引用を辿る
-python -m xsaved fetch replies         保存した返信の返信先を、ルートまで取得して登録する。取得できなかった返信先は記録し、取り直さない
-python -m xsaved fetch likejs <path>   公式アーカイブの like.js にあるいいねのうち、未登録のものを取得する。--limit で件数を区切る。取得を試したものは記録し、取り直さない
+python -m xsaved fetch replies         保存した返信の返信先を、ルートまで取得して登録する。取得できなかった返信先は記録し、`retry` まで取り直さない
+python -m xsaved fetch likejs <path>   公式アーカイブの like.js にあるいいねのうち、未登録のものを取得する。--limit で件数を区切る。取得を試したものは記録し、取得できなかったものは `retry` まで取り直さない
 python -m xsaved ingest                gallery-dl が書き出したメタデータとメディアを DB に登録する
+python -m xsaved retry                 取得できなかったいいね、返信先、引用元と、欠けたメディアを取得し直して登録する
 python -m xsaved delete <ID>...        保存ツイートを、引用元、返信先、メディア、メタデータごとローカルから削除する
 python -m xsaved status                処理が終わっていない件数と、最後の実行の結果を出す
 python -m xsaved ocr                   まだ読んでいない画像の文字を読む（CPU）
