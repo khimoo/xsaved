@@ -191,6 +191,26 @@ def gpu_lock(path: str | None) -> Iterator[None]:
         yield
 
 
+class GpuBusy(RuntimeError):
+    pass
+
+
+def hold_gpu_lock(path: str | None):
+    """path のファイルの排他ロックを待たずに取り、開いたファイルを返す。呼び出し元は、閉じるまでロックを持つ。
+
+    ほかの実行がロックを持っていれば GpuBusy を投げる。path が None なら何もせず None を返す。
+    """
+    if path is None:
+        return None
+    lock = open(path)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.close()
+        raise GpuBusy("GPU を使うほかの計算（夜間の埋め込みなど）が終わるまで、モデルを使う検索はできません。") from None
+    return lock
+
+
 def load_model(model: tuple[str, str], **kwargs):
     from sentence_transformers import SentenceTransformer
 

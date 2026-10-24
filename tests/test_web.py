@@ -37,6 +37,20 @@ def test_a_failing_method_does_not_hide_the_other_columns(conn, data_dir, write_
     assert "猫の写真" in page
 
 
+def test_busy_gpu_is_reported_without_hiding_fulltext(conn, data_dir, write_meta, write_media):
+    from xsaved.embed import GpuBusy
+
+    setup(conn, data_dir, write_meta, write_media)
+
+    def busy(text):
+        raise GpuBusy("GPU を使うほかの計算が終わるまで待つ")
+
+    page = render_page(conn, {"q": "猫"}, busy, busy)
+    assert page.count("<p>GPU を使うほかの計算が終わるまで待つ</p>") == 3
+    assert "検索に失敗しました" not in page
+    assert "猫の写真" in page
+
+
 def test_similar_page_has_no_fulltext_column(conn, data_dir, write_meta, write_media):
     setup(conn, data_dir, write_meta, write_media)
     page = render_page(conn, {"similar": str(L)}, None, None)

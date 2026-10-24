@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 import psycopg
 
+from .embed import GpuBusy
 from .ingest import root_condition
 from .search import search, similar
 
@@ -213,7 +214,8 @@ def render_column(conn: psycopg.Connection, title: str, find: Callable[[], list[
         if rankings is not None:
             rankings[mode] = found
     except Exception as e:
-        cards = f"<p>検索に失敗しました: {html.escape(f'{type(e).__name__}: {e}')}</p>"
+        reason = str(e) if isinstance(e, GpuBusy) else f"検索に失敗しました: {type(e).__name__}: {e}"
+        cards = f"<p>{html.escape(reason)}</p>"
         return f'<section><h2>{html.escape(title)}</h2><div class="cards">{cards}</div></section>'
     offset = min(LIMIT, len(found))
     hidden = " hidden" if offset >= len(found) else ""

@@ -11,7 +11,7 @@ X でいいね・ブックマークしたツイートを、本文、画像、動
 - `XSAVED_X_USER`：いいね欄を取得する X のユーザー名。
 - `XSAVED_COOKIES_FROM_BROWSER`：X のログイン状態を読むブラウザ。既定は `firefox`。
 - `XSAVED_GALLERY_DL`：gallery-dl の実行ファイル。既定は PATH の `gallery-dl`。
-- `XSAVED_GPU_LOCK`：`xsaved embed` が排他ロックを取るファイル。設定すると、同じファイルを指すほかの `xsaved embed` と順番に GPU を使う。ファイルは読み取りで開くので、あらかじめ作っておく。設定しなければロックを取らない。検索はロックを取らない。
+- `XSAVED_GPU_LOCK`：`xsaved embed` が排他ロックを取るファイル。設定すると、同じファイルを指すほかの `xsaved embed` と順番に GPU を使う。ファイルは読み取りで開くので、あらかじめ作っておく。設定しなければロックを取らない。`search` と `serve` は、モデルを読み込むときにロックを待たずに試し、取れなければモデルを使う検索をせずに失敗する。取れたら、終了するまでロックを持つ。
 
 ```
 python -m xsaved migrate               スキーマを適用する

@@ -69,19 +69,24 @@ def sync(conn, data_dir: Path) -> int:
 
 def query_encoders():
     """検索のクエリを埋め込む関数を返す。モデルは最初に使うときに読み込む。"""
-    from .embed import RURI, TextOnly, load_model, load_qwen
+    from .embed import RURI, TextOnly, hold_gpu_lock, load_model, load_qwen
 
     models = {}
 
+    def load(name, loader):
+        if name not in models:
+            # 夜間の画像の埋め込みは数時間かかるので、検索はロックを待たずに諦める。取れたら、モデルを VRAM に
+            # 載せている間（プロセスが終わるまで）持ち続け、後から始まった埋め込みを待たせる。
+            if "lock" not in models:
+                models["lock"] = hold_gpu_lock(os.environ.get("XSAVED_GPU_LOCK"))
+            models[name] = loader()
+        return models[name]
+
     def ruri(text):
-        if "ruri" not in models:
-            models["ruri"] = load_model(RURI)
-        return models["ruri"].encode([text])[0]
+        return load("ruri", lambda: load_model(RURI)).encode([text])[0]
 
     def qwen(text):
-        if "qwen" not in models:
-            models["qwen"] = TextOnly(load_qwen())
-        return models["qwen"].encode([text])[0]
+        return load("qwen", lambda: TextOnly(load_qwen())).encode([text])[0]
 
     return ruri, qwen
 

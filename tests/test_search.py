@@ -1,8 +1,12 @@
+import pytest
+
 from xsaved.embed import (
     RURI_DOCUMENT_PREFIX,
     embed_images,
     embed_tweets,
+    GpuBusy,
     gpu_lock,
+    hold_gpu_lock,
     length_aware,
     truncate_tokens,
     tweet_inputs,
@@ -216,6 +220,45 @@ def test_gpu_lock_waits_for_the_holder(tmp_path):
         assert not acquired.wait(0.5)
     thread.join(5)
     assert acquired.is_set()
+
+
+def test_search_gives_up_the_gpu_lock_while_embedding_holds_it_and_keeps_it_once_taken(tmp_path):
+    import threading
+
+    path = tmp_path / "gpu.lock"
+    path.touch()
+    with gpu_lock(str(path)):
+        with pytest.raises(GpuBusy):
+            hold_gpu_lock(str(path))
+    held = hold_gpu_lock(str(path))
+    acquired = threading.Event()
+
+    def nightly_embed():
+        with gpu_lock(str(path)):
+            acquired.set()
+
+    thread = threading.Thread(target=nightly_embed)
+    thread.start()
+    # 検索がモデルを載せている間は、後から始まった埋め込みが待つ。
+    assert not acquired.wait(0.5)
+    held.close()
+    thread.join(5)
+    assert acquired.is_set()
+
+
+def test_query_encoders_do_not_load_models_while_the_gpu_is_busy(tmp_path, monkeypatch):
+    from xsaved import cli, embed
+
+    path = tmp_path / "gpu.lock"
+    path.touch()
+    monkeypatch.setenv("XSAVED_GPU_LOCK", str(path))
+    loaded = []
+    monkeypatch.setattr(embed, "load_model", lambda model: loaded.append(model))
+    ruri, _ = cli.query_encoders()
+    with gpu_lock(str(path)):
+        with pytest.raises(GpuBusy):
+            ruri("猫")
+    assert loaded == []
 
 
 def test_text_vectors_are_removed_when_the_input_disappears(conn, data_dir, write_meta, write_media):
