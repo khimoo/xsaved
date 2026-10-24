@@ -1,7 +1,7 @@
 import sqlite3
 
-from xlikes import cli
-from xlikes.ingest import ingest
+from xsaved import cli
+from xsaved.ingest import ingest
 
 L, M, Q, R = (1_900_000_000_000_000_020 + i for i in range(4))
 

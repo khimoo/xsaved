@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from xlikes import cli
-from xlikes.fetch import ABORT_AFTER, STOPPED_AFTER
+from xsaved import cli
+from xsaved.fetch import ABORT_AFTER, STOPPED_AFTER
 
 L, Q, R, S = (1_900_000_000_000_000_040 + i for i in range(4))
 LIKES_URL = "https://x.com/someone/likes"
@@ -25,8 +25,8 @@ def gallery_dl(tmp_path, monkeypatch):
     wrapper.chmod(0o755)
     log = tmp_path / "gallery-dl.log"
     scenario = tmp_path / "scenario.json"
-    monkeypatch.setenv("XLIKES_GALLERY_DL", str(wrapper))
-    monkeypatch.setenv("XLIKES_X_USER", "someone")
+    monkeypatch.setenv("XSAVED_GALLERY_DL", str(wrapper))
+    monkeypatch.setenv("XSAVED_X_USER", "someone")
     monkeypatch.setenv("FAKE_GDL_LOG", str(log))
     monkeypatch.setenv("FAKE_GDL_SCENARIO", str(scenario))
 
@@ -226,9 +226,9 @@ def test_skip_filter_counts_only_tweets_saved_from_the_same_timeline(conn, data_
     (data_dir / "meta" / "bookmarks" / "bad_0.json").write_text("{}")
     calls = gallery_dl({LIKES_URL: {"returncode": 0, "tweets": []}})
     # ブックマーク欄はクッキーのアカウントのものなので、ユーザー名は要らない。
-    monkeypatch.delenv("XLIKES_X_USER")
+    monkeypatch.delenv("XSAVED_X_USER")
     assert cli.main(["fetch", "bookmarks"]) == 0
-    monkeypatch.setenv("XLIKES_X_USER", "someone")
+    monkeypatch.setenv("XSAVED_X_USER", "someone")
     assert cli.main(["fetch", "likes"]) == 0
     for call, known in zip(calls(), ({Q}, {L, R}), strict=True):
         assert call["config"]["extractor"]["skip"] == f"abort:{ABORT_AFTER}"
@@ -240,7 +240,7 @@ def test_skip_filter_counts_only_tweets_saved_from_the_same_timeline(conn, data_
 
 @pytest.mark.parametrize("source,other", [("likes", "bookmarks"), ("bookmarks", "likes")])
 def test_media_saved_by_the_other_timeline_does_not_stop_the_fetch(conn, data_dir, write_meta, gallery_dl, source, other):
-    from xlikes.ingest import ingest
+    from xsaved.ingest import ingest
 
     new = list(range(L, L + ABORT_AFTER + 5))
     known = list(range(L + 100, L + 100 + ABORT_AFTER))

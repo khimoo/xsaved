@@ -51,15 +51,15 @@ def write_config(path: Path, data_dir: Path, source: str, skip) -> None:
 
 def run_gallery_dl(data_dir: Path, source: str, urls: list[str], skip=True) -> int:
     (data_dir / "media").mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="xlikes-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="xsaved-") as tmp:
         config = Path(tmp) / "config.json"
         write_config(config, data_dir, source, skip)
         inputs = Path(tmp) / "urls.txt"
         inputs.write_text("".join(f"{url}\n" for url in urls), encoding="utf-8")
         command = [
-            os.environ.get("XLIKES_GALLERY_DL", "gallery-dl"),
+            os.environ.get("XSAVED_GALLERY_DL", "gallery-dl"),
             "--config-ignore", "-c", str(config),
-            "--cookies-from-browser", os.environ.get("XLIKES_COOKIES_FROM_BROWSER", "firefox"),
+            "--cookies-from-browser", os.environ.get("XSAVED_COOKIES_FROM_BROWSER", "firefox"),
             "-d", str(data_dir / "media"),
             "--download-archive", str(data_dir / "gallery-dl-archive.sqlite3"),
             "-i", str(inputs),

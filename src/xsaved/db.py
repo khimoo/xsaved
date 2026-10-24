@@ -6,7 +6,7 @@ import psycopg
 
 def connect() -> psycopg.Connection:
     # 空の conninfo なら libpq が PG* 環境変数を読む。
-    return psycopg.connect(os.environ.get("XLIKES_DATABASE_URL", ""), autocommit=True)
+    return psycopg.connect(os.environ.get("XSAVED_DATABASE_URL", ""), autocommit=True)
 
 
 MIGRATION_LOCK = 0x786C696B  # "xlik"
@@ -28,7 +28,7 @@ def apply_migrations(conn: psycopg.Connection) -> None:
     )
     applied = {version for (version,) in conn.execute("SELECT version FROM schema_migrations")}
     scripts = sorted(
-        (p for p in (resources.files("xlikes") / "sql").iterdir() if p.name.endswith(".sql")),
+        (p for p in (resources.files("xsaved") / "sql").iterdir() if p.name.endswith(".sql")),
         key=lambda p: p.name,
     )
     for script in scripts:

@@ -927,7 +927,7 @@ wheels = [
 ]
 
 [[package]]
-name = "x-likes-ocr-spike"
+name = "xsaved-ocr-spike"
 version = "0"
 source = { virtual = "." }
 dependencies = [

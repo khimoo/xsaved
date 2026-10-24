@@ -1,5 +1,5 @@
-from xlikes.ingest import ingest
-from xlikes.web import media_file, render_page
+from xsaved.ingest import ingest
+from xsaved.web import media_file, render_page
 
 L, Q = 1_900_000_000_000_000_100, 1_900_000_000_000_000_101
 
@@ -69,7 +69,7 @@ def test_reply_parents_are_shown_above_the_liked_tweet(conn, data_dir, write_met
 def test_cached_columns_load_only_slices_and_never_repeat_search(monkeypatch):
     import re
 
-    from xlikes import web
+    from xsaved import web
 
     ids = list(range(L, L + 125))
     searched, loaded = [], []
@@ -109,7 +109,7 @@ def test_cached_columns_load_only_slices_and_never_repeat_search(monkeypatch):
 def test_result_cache_evicts_whole_pages_and_refreshes_on_read():
     import pytest
 
-    from xlikes.web import ResultCache
+    from xsaved.web import ResultCache
 
     cache = ResultCache()
     tokens = [cache.add({"ruri": [i], "fulltext": [i + 1]}) for i in range(8)]
@@ -123,7 +123,7 @@ def test_result_cache_evicts_whole_pages_and_refreshes_on_read():
 def test_more_rejects_invalid_offsets_modes_and_missing_results():
     import pytest
 
-    from xlikes.web import ResultCache, more_results
+    from xsaved.web import ResultCache, more_results
 
     cache = ResultCache()
     token = cache.add({"ruri": [L], "fulltext": []})
@@ -149,7 +149,7 @@ def test_more_http_returns_utf8_json_and_preserves_results_after_failure(monkeyp
 
     import pytest
 
-    from xlikes import web
+    from xsaved import web
 
     servers = []
 
@@ -235,7 +235,7 @@ def test_bookmark_http_selector_links_and_more_snapshot(conn, data_dir, monkeypa
 
     import pytest
 
-    from xlikes import web
+    from xsaved import web
 
     servers = []
 

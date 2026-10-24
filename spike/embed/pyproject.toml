@@ -1,5 +1,5 @@
 [project]
-name = "x-likes-embed-spike"
+name = "xsaved-embed-spike"
 version = "0"
 requires-python = "==3.11.*"
 dependencies = [

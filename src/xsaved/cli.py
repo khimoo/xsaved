@@ -58,7 +58,7 @@ def follow_replies(conn, data_dir: Path) -> bool:
 def sync(conn, data_dir: Path) -> int:
     # 取得した分は失敗しても登録してから終わる。返信先と引用元の取得は、登録済みの関係を使う。
     # 返信先が引用しているツイートも辿るため、返信先を先に取得する。
-    fetched = fetch_likes(conn, data_dir, env("XLIKES_X_USER")) == 0
+    fetched = fetch_likes(conn, data_dir, env("XSAVED_X_USER")) == 0
     fetched = fetch_bookmarks(conn, data_dir) == 0 and fetched
     ok = run_ingest(conn, data_dir) and follow_replies(conn, data_dir)
     if ok:
@@ -87,7 +87,7 @@ def query_encoders():
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="xlikes")
+    parser = argparse.ArgumentParser(prog="xsaved")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("migrate", help="apply pending schema migrations")
     fetch_parser = commands.add_parser("fetch", help="download tweets with gallery-dl")
@@ -138,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
             found = similar(conn, args.tweet_id, args.mode, source=args.source)[:args.limit]
             print("\n".join(describe(conn, found)))
             return 0
-        data_dir = Path(env("XLIKES_DATA_DIR"))
+        data_dir = Path(env("XSAVED_DATA_DIR"))
         if args.command == "serve":
             from .web import serve
 
@@ -146,7 +146,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "fetch":
             if args.target == "likes":
-                return 0 if fetch_likes(conn, data_dir, env("XLIKES_X_USER")) == 0 else 1
+                return 0 if fetch_likes(conn, data_dir, env("XSAVED_X_USER")) == 0 else 1
             if args.target == "bookmarks":
                 return 0 if fetch_bookmarks(conn, data_dir) == 0 else 1
             if args.target == "quotes":
@@ -168,7 +168,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "embed":
             from .embed import gpu_lock, run_embed_images, run_embed_text
 
-            with gpu_lock(os.environ.get("XLIKES_GPU_LOCK")):
+            with gpu_lock(os.environ.get("XSAVED_GPU_LOCK")):
                 if args.target == "images":
                     print(f"embedded {run_embed_images(conn, data_dir)} images")
                     return 0

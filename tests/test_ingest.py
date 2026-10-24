@@ -5,9 +5,9 @@ from pathlib import Path
 
 import psycopg
 
-from xlikes import cli, db
-from xlikes.ingest import ingest, refresh_search_text
-from xlikes.status import status_lines
+from xsaved import cli, db
+from xsaved.ingest import ingest, refresh_search_text
+from xsaved.status import status_lines
 
 TEXT_ONLY = 1_900_000_000_000_000_001
 WITH_PHOTOS = 1_900_000_000_000_000_002
@@ -142,14 +142,14 @@ def test_bookmark_memberships_are_independent_and_context_is_shared(conn, data_d
     ingest(conn, data_dir)
     assert conn.execute("SELECT id, liked, bookmarked FROM tweets ORDER BY id").fetchall() == [
         (L, True, True), (Q, True, True), (R, False, False)]
-    from xlikes.ingest import load_chains
+    from xsaved.ingest import load_chains
 
     assert load_chains(conn, source="bookmarks")[1] == {L: [L, R], Q: [Q, R]}
     assert "shared" in tweets(conn)[Q][1]
 
 
 def test_005_preserves_legacy_data_and_vectors(pg_socket_dir):
-    from xlikes.embed import vector_literal
+    from xsaved.embed import vector_literal
 
     name = f"t_{uuid.uuid4().hex[:12]}"
     with psycopg.connect(host=pg_socket_dir, user="postgres", dbname="postgres", autocommit=True) as admin:
@@ -196,7 +196,7 @@ def test_bookmark_status_counts_saved_union_and_context(conn, data_dir, write_me
 
 
 def test_load_chains_selects_roots_by_source_and_quotes_keep_bookmarks(conn, data_dir, write_meta):
-    from xlikes.ingest import load_chains
+    from xsaved.ingest import load_chains
 
     write_meta("likes", L, content="like")
     write_meta("bookmarks", Q, content="bookmark")

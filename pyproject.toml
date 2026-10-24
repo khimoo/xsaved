@@ -1,5 +1,5 @@
 [project]
-name = "xlikes"
+name = "xsaved"
 version = "0"
 requires-python = ">=3.11"
 dependencies = ["psycopg[binary]>=3.2"]
@@ -21,7 +21,7 @@ ml = [
 ]
 
 [project.scripts]
-xlikes = "xlikes.cli:main"
+xsaved = "xsaved.cli:main"
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -31,7 +31,7 @@ build-backend = "setuptools.build_meta"
 where = ["src"]
 
 [tool.setuptools.package-data]
-xlikes = ["sql/*.sql"]
+xsaved = ["sql/*.sql"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

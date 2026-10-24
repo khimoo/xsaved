@@ -1,4 +1,4 @@
-from xlikes.embed import (
+from xsaved.embed import (
     RURI_DOCUMENT_PREFIX,
     embed_images,
     embed_tweets,
@@ -7,9 +7,9 @@ from xlikes.embed import (
     truncate_tokens,
     tweet_inputs,
 )
-from xlikes.ingest import ingest
-from xlikes.ocr import run_ocr
-from xlikes.search import rrf, search, similar
+from xsaved.ingest import ingest
+from xsaved.ocr import run_ocr
+from xsaved.search import rrf, search, similar
 
 L, M, N, Q = (1_900_000_000_000_000_060 + i for i in range(4))
 
@@ -233,7 +233,7 @@ def test_text_vectors_are_removed_when_the_input_disappears(conn, data_dir, writ
 
 
 def test_candidate_limit_defaults_to_100_but_can_be_unlimited(conn):
-    from xlikes.embed import vector_literal
+    from xsaved.embed import vector_literal
 
     ids = list(range(L, L + 125))
     conn.cursor().executemany(
@@ -265,7 +265,7 @@ def test_candidate_limit_defaults_to_100_but_can_be_unlimited(conn):
 
     import re
 
-    from xlikes.web import ResultCache, more_results, render_page
+    from xsaved.web import ResultCache, more_results, render_page
 
     encoded = []
 
@@ -306,8 +306,8 @@ def test_unlimited_candidates_keep_unique_liked_owners_and_exclude_source(conn, 
 
 
 def test_search_filters_membership_before_candidate_limit(conn):
-    from xlikes.embed import vector_literal
-    from xlikes.search import fulltext
+    from xsaved.embed import vector_literal
+    from xsaved.search import fulltext
 
     others = list(range(L, L + 105))
     bookmark, both, context = L + 200, L + 201, L + 202
@@ -379,7 +379,7 @@ def test_membership_changes_do_not_repeat_ocr_or_embeddings(conn, data_dir, writ
 
 
 def test_cli_search_and_similar_source_options(conn, data_dir, write_meta, monkeypatch, capsys):
-    from xlikes import cli
+    from xsaved import cli
 
     write_meta("likes", L, content="猫")
     write_meta("bookmarks", M, content="猫")

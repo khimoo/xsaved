@@ -1,5 +1,5 @@
 [project]
-name = "x-likes-ocr-spike"
+name = "xsaved-ocr-spike"
 version = "0"
 requires-python = "==3.11.*"
 dependencies = [

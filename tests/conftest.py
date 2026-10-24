@@ -8,14 +8,14 @@ import uuid
 import psycopg
 import pytest
 
-from xlikes import db
+from xsaved import db
 
 
 @pytest.fixture(scope="session")
 def pg_socket_dir():
-    bin_dir = os.environ.get("XLIKES_TEST_PG_BIN")
+    bin_dir = os.environ.get("XSAVED_TEST_PG_BIN")
     if not bin_dir:
-        pytest.fail("XLIKES_TEST_PG_BIN must point to the bin directory of Postgres with pgvector and PGroonga")
+        pytest.fail("XSAVED_TEST_PG_BIN must point to the bin directory of Postgres with pgvector and PGroonga")
     # Unix ソケットのパスは 107 バイトまでなので、tmp_path ではなく /tmp 直下に置く。
     root = tempfile.mkdtemp(prefix="xlpg", dir="/tmp")
     data = os.path.join(root, "data")
@@ -38,7 +38,7 @@ def conn(pg_socket_dir, monkeypatch):
     name = f"t_{uuid.uuid4().hex[:12]}"
     with psycopg.connect(host=pg_socket_dir, user="postgres", dbname="postgres", autocommit=True) as admin:
         admin.execute(f'CREATE DATABASE "{name}"')
-    monkeypatch.setenv("XLIKES_DATABASE_URL", f"host={pg_socket_dir} user=postgres dbname={name}")
+    monkeypatch.setenv("XSAVED_DATABASE_URL", f"host={pg_socket_dir} user=postgres dbname={name}")
     with db.connect() as connection:
         db.migrate(connection)
         yield connection
@@ -48,7 +48,7 @@ def conn(pg_socket_dir, monkeypatch):
 def data_dir(tmp_path, monkeypatch):
     directory = tmp_path / "data"
     (directory / "media").mkdir(parents=True)
-    monkeypatch.setenv("XLIKES_DATA_DIR", str(directory))
+    monkeypatch.setenv("XSAVED_DATA_DIR", str(directory))
     return directory
 
 
