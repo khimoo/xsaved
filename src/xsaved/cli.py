@@ -140,9 +140,9 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("status", help="show counts of unfinished work and the last runs")
     ocr_parser = commands.add_parser("ocr", help="read text in images that have not been read yet")
     ocr_parser.add_argument("--limit", type=int)
-    tag_parser = commands.add_parser(
-        "tag", help="tag images with PixAI Tagger and fetch Danbooru names for new tags")
+    tag_parser = commands.add_parser("tag", help="tag images that have not been tagged yet with PixAI Tagger")
     tag_parser.add_argument("--limit", type=int)
+    commands.add_parser("tag-names", help="fetch Danbooru names for tags that have none yet")
     embed_parser = commands.add_parser("embed", help="compute embeddings that are missing or outdated")
     embed_parser.add_argument("target", choices=("text", "images"))
     search_parser = commands.add_parser("search", help="search saved tweets with a sentence")
@@ -206,10 +206,16 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "tag":
             from .embed import gpu_lock
-            from .tagger import fetch_tag_names, pixai_predictor, run_tagging
+            from .tagger import pixai_predictor, run_tagging
 
+            # 名前の取得は tag-names に分ける。このプロセスで続けると、ロックを放したあとも PyTorch が VRAM を
+            # 確保したままになり、ロックを取った検索のサーバーがモデルを読み込めない。
             with gpu_lock(os.environ.get("XSAVED_GPU_LOCK")):
                 print(f"tagged {run_tagging(conn, data_dir, pixai_predictor(), limit=args.limit)} images")
+            return 0
+        if args.command == "tag-names":
+            from .tagger import fetch_tag_names
+
             saved, failed = fetch_tag_names(conn)
             print(f"fetched names for {saved} tags, {failed} failed")
             return 1 if failed else 0

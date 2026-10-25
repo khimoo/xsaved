@@ -28,7 +28,8 @@ python -m xsaved status                処理が終わっていない件数と�
 python -m xsaved ocr                   まだ読んでいない画像の文字を読む（CPU）
 python -m xsaved embed text            本文の埋め込みを、ないものと入力が変わったものについて計算する（GPU）
 python -m xsaved embed images          画像の埋め込みを同じように計算する（GPU）
-python -m xsaved tag                   まだかけていない画像に PixAI Tagger をかけ、作品とキャラクターのタグを付ける（GPU）。新しいタグの別名を Danbooru から取得する
+python -m xsaved tag                   まだかけていない画像に PixAI Tagger をかけ、作品とキャラクターのタグを付ける（GPU）
+python -m xsaved tag-names             別名をまだ持たないタグについて、別名を Danbooru から取得する
 python -m xsaved search <文章>          保存ツイートを検索する。--mode で rrf（既定）、ruri、qwen3vl-text、qwen3vl-image、fulltext、tags を選ぶ。tags は作品とキャラクターのタグで探し、rrf には入らない
 python -m xsaved similar <ID>          保存したツイートに似た保存ツイートを探す
 python -m xsaved serve                 検索と似たツイートの検索を、ブラウザから使う Web UI を http://127.0.0.1:8765/ で開く（--port で変える）。結果は検索方法ごとの列に並ぶ
