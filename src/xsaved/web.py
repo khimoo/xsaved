@@ -22,7 +22,7 @@ LIMIT = 20
 COLUMNS = (
     ("ruri", "ruri（本文とOCR）"),
     ("qwen3vl-text", "Qwen（本文とOCR）"),
-    ("qwen3vl-image", "Qwen（画像）"),
+    ("qwen3vl-image", "Qwen（画像と動画）"),
     ("fulltext", "全文検索"),
     ("tags", "PixAI タグ（作品とキャラクター）"),
 )

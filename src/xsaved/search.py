@@ -4,6 +4,7 @@ from collections.abc import Callable
 import psycopg
 
 from .embed import RURI_QUERY_PREFIX, vector_literal
+from .frames import STEPS
 from .ingest import load_chains, root_condition
 
 # Reciprocal Rank Fusion の定数。元の論文と多くの実装が使う値。
@@ -30,12 +31,10 @@ def chain_owners(chains: dict[int, list[int]]) -> dict[int, list[int]]:
     return owners
 
 
-def image_owners(conn: psycopg.Connection, by_tweet: dict[int, list[int]]) -> dict[str, list[int]]:
-    """画像の sha256 ごとに、その画像を自身か引用の連鎖に持つ、保存ツイートを返す。"""
+def media_owners(conn: psycopg.Connection, by_tweet: dict[int, list[int]]) -> dict[str, list[int]]:
+    """画像と動画の sha256 ごとに、それを自身か引用の連鎖に持つ、保存ツイートを返す。"""
     owners: dict[str, list[int]] = {}
-    for tweet_id, sha256 in conn.execute(
-        "SELECT tweet_id, sha256 FROM media WHERE kind = 'photo' ORDER BY tweet_id, num"
-    ):
+    for tweet_id, sha256 in conn.execute("SELECT tweet_id, sha256 FROM media ORDER BY tweet_id, num"):
         for liked in by_tweet.get(tweet_id, []):
             if liked not in owners.setdefault(sha256, []):
                 owners[sha256].append(liked)
@@ -65,9 +64,19 @@ def nearest_tweets(conn: psycopg.Connection, table: str, vectors: list[str], own
     return rank_owners(conn, sql, vectors, owners, exclude, candidates=candidates)
 
 
-def nearest_image_tweets(conn: psycopg.Connection, vectors: list[str], owners: dict[str, list[int]],
+def nearest_media_tweets(conn: psycopg.Connection, vectors: list[str], owners: dict[str, list[int]],
                          exclude: int = 0, *, candidates: int | None = CANDIDATES) -> list[int]:
-    sql = "SELECT sha256 FROM image_qwen WHERE sha256 = ANY(%s) ORDER BY embedding <=> %s::vector, sha256 LIMIT %s"
+    # 動画は、フレームのうち最も近いものの距離で画像と並べる。フレームごとに並べると、一つの動画の
+    # 似たフレームが候補の枠を埋める。
+    sql = """
+        WITH q AS (SELECT %s::text[] AS keys, %s::vector AS v)
+        SELECT sha256 FROM (
+            SELECT i.sha256, i.embedding <=> q.v AS distance FROM image_qwen i, q WHERE i.sha256 = ANY(q.keys)
+            UNION ALL
+            SELECT f.sha256, min(f.embedding <=> q.v) FROM frame_qwen f, q WHERE f.sha256 = ANY(q.keys)
+            GROUP BY f.sha256
+        ) AS nearest ORDER BY distance, sha256 LIMIT %s
+    """
     return rank_owners(conn, sql, vectors, owners, exclude, candidates=candidates)
 
 
@@ -91,10 +100,11 @@ def like_pattern(word: str) -> str:
 
 
 def tag_search(conn: psycopg.Connection, query: str, owners: dict[str, list[int]]) -> list[int]:
-    """PixAI Tagger のタグで探す。空白で区切ったすべての語に当たるタグを持つ画像の、保存ツイートを返す。
+    """PixAI Tagger のタグで探す。空白で区切ったすべての語に当たるタグを持つ画像か動画の、保存ツイートを返す。
 
-    語は、タグの名前か、Danbooru の wiki の別名（日本語名を含む）の一部に当たればよい。
-    画像の順位は、語ごとに当たったタグの確率のうち、最も低いものの高い順にする。
+    語は、タグの名前か、Danbooru の wiki の別名（日本語名を含む）の一部に当たればよい。画像と動画のフレームは、
+    語ごとに当たったタグの確率のうち、最も低いものを点数にする。動画の点数は、タグを付けたフレームの点数の平均
+    （当たらなかったフレームは 0）にする。一部のフレームにだけ誤って付いたタグの動画は、下位に並ぶ。
     """
     patterns = [like_pattern(word) for word in query.split()]
     if not patterns:
@@ -102,18 +112,29 @@ def tag_search(conn: psycopg.Connection, query: str, owners: dict[str, list[int]
     rows = conn.execute(
         """
         WITH words AS (SELECT * FROM unnest(%s::text[]) WITH ORDINALITY AS w (pattern, ord)),
-        matched AS (
-            SELECT w.ord, t.sha256, max(t.prob) AS prob
-            FROM words w JOIN image_tags t ON t.tag ILIKE w.pattern OR EXISTS (
+        tags AS (SELECT tag FROM image_tags UNION SELECT tag FROM frame_tags),
+        hits AS (
+            SELECT w.ord, t.tag FROM words w JOIN tags t ON t.tag ILIKE w.pattern OR EXISTS (
                 SELECT 1 FROM tag_names n, unnest(n.names) AS name WHERE n.tag = t.tag AND name ILIKE w.pattern)
-            GROUP BY w.ord, t.sha256
-        )
-        SELECT sha256 FROM matched GROUP BY sha256 HAVING count(*) = %s ORDER BY min(prob) DESC, sha256
+        ),
+        matched AS (
+            SELECT h.ord, i.sha256, -1 AS slot, max(i.prob) AS prob FROM hits h JOIN image_tags i USING (tag)
+            GROUP BY h.ord, i.sha256
+            UNION ALL
+            SELECT h.ord, f.sha256, f.slot, max(f.prob) FROM hits h JOIN frame_tags f USING (tag)
+            GROUP BY h.ord, f.sha256, f.slot
+        ),
+        scored AS (SELECT sha256, slot, min(prob) AS score FROM matched GROUP BY sha256, slot HAVING count(*) = %s)
+        SELECT s.sha256, sum(s.score) / coalesce(max(g.frames), 1) AS score
+        FROM scored s
+        LEFT JOIN (SELECT sha256, count(*) AS frames FROM frame_taggings GROUP BY sha256) g
+            ON g.sha256 = s.sha256 AND s.slot >= 0
+        GROUP BY s.sha256 ORDER BY score DESC, s.sha256
         """,
         (patterns, len(patterns)),
     )
     found: dict[int, None] = {}
-    for (sha256,) in rows:
+    for sha256, _ in rows:
         for tweet_id in owners.get(sha256, []):
             found.setdefault(tweet_id)
     return list(found)
@@ -126,7 +147,7 @@ def search(conn: psycopg.Connection, query: str, mode: str,
     owners = chain_owners(load_chains(conn, source=source)[1]) if mode != "fulltext" else {}
     if mode == "tags":
         # 意味検索と違い、モデルも GPU も使わない。RRF の合算には入れない。
-        return tag_search(conn, query, image_owners(conn, owners))
+        return tag_search(conn, query, media_owners(conn, owners))
     if mode in ("rrf", "ruri"):
         ruri = vector_literal(encode_ruri(RURI_QUERY_PREFIX + query))
         lists.append(nearest_tweets(conn, "tweet_ruri", [ruri], owners, candidates=candidates))
@@ -135,7 +156,7 @@ def search(conn: psycopg.Connection, query: str, mode: str,
         if mode in ("rrf", "qwen3vl-text"):
             lists.append(nearest_tweets(conn, "tweet_qwen", [qwen], owners, candidates=candidates))
         if mode in ("rrf", "qwen3vl-image"):
-            lists.append(nearest_image_tweets(conn, [qwen], image_owners(conn, owners), candidates=candidates))
+            lists.append(nearest_media_tweets(conn, [qwen], media_owners(conn, owners), candidates=candidates))
     if mode in ("rrf", "fulltext"):
         lists.append(fulltext(conn, query, source=source, candidates=candidates))
     return rrf(lists)
@@ -155,14 +176,21 @@ def similar(conn: psycopg.Connection, tweet_id: int, mode: str,
             if vectors:
                 lists.append(nearest_tweets(conn, table, vectors, owners, exclude=tweet_id, candidates=candidates))
     if mode in ("rrf", "qwen3vl-image"):
+        # 動画は、最初に計算する最も粗い間隔のフレームだけを使う。全フレームを使うと、検索の回数が動画 1 本で
+        # 最大 64 回になり、隣り合うフレームはほとんど同じ結果を返す。
         vectors = [v for (v,) in conn.execute(
-            "SELECT q.embedding::text FROM media m JOIN image_qwen q USING (sha256)"
-            " WHERE m.tweet_id = ANY(%s) AND m.kind = 'photo' ORDER BY m.tweet_id, m.num",
-            (members,),
+            "SELECT embedding::text FROM ("
+            " SELECT m.tweet_id, m.num, 0 AS slot, q.embedding FROM media m JOIN image_qwen q USING (sha256)"
+            " WHERE m.tweet_id = ANY(%s)"
+            " UNION ALL"
+            " SELECT m.tweet_id, m.num, f.slot, f.embedding FROM media m JOIN frame_qwen f USING (sha256)"
+            " WHERE m.tweet_id = ANY(%s) AND f.slot %% %s = 0"
+            ") AS own ORDER BY tweet_id, num, slot",
+            (members, members, STEPS[0]),
         )]
         if vectors:
-            lists.append(nearest_image_tweets(
-                conn, vectors, image_owners(conn, owners), exclude=tweet_id, candidates=candidates))
+            lists.append(nearest_media_tweets(
+                conn, vectors, media_owners(conn, owners), exclude=tweet_id, candidates=candidates))
     return rrf(lists)
 
 

@@ -8,6 +8,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import psycopg
 
@@ -19,7 +20,7 @@ DANBOORU = "https://danbooru.donmai.us"
 # Danbooru の API の説明（help:api）は、長く続ける読み取りを毎秒 1 回程度に抑えるよう求めている。
 DANBOORU_INTERVAL = 1.0
 
-Predictor = Callable[[Path], list[tuple[str, str, float]]]
+Predictor = Callable[[Any], list[tuple[str, str, float]]]
 
 
 def label() -> str:
@@ -45,8 +46,9 @@ def pixai_predictor() -> Predictor:
         spans[category] = (start, start + count)
         start += count
 
-    def predict(path: Path) -> list[tuple[str, str, float]]:
-        image = Image.open(path)
+    def predict(source) -> list[tuple[str, str, float]]:
+        # source は画像のファイルか、動画から取り出したフレーム（PIL の画像）。
+        image = source if isinstance(source, Image.Image) else Image.open(source)
         if image.mode != "RGB":
             # 透過部分は、配布元の前処理と同じく白で埋める。
             image = image.convert("RGBA")
@@ -149,8 +151,8 @@ def fetch_tag_names(conn: psycopg.Connection, lookup: Callable[[str], list[str] 
     """別名をまだ持たないタグについて、別名を取得して保存する。保存した件数と、取得に失敗した件数を返す。"""
     lookup = lookup or Danbooru().names
     tags = [tag for (tag,) in conn.execute(
-        "SELECT DISTINCT tag FROM image_tags t WHERE NOT EXISTS (SELECT 1 FROM tag_names n WHERE n.tag = t.tag)"
-        " ORDER BY tag")]
+        "SELECT tag FROM (SELECT tag FROM image_tags UNION SELECT tag FROM frame_tags) t"
+        " WHERE NOT EXISTS (SELECT 1 FROM tag_names n WHERE n.tag = t.tag) ORDER BY tag")]
     saved = failed = 0
     for tag in tags:
         names = lookup(tag)

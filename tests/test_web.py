@@ -17,7 +17,7 @@ def test_page_shows_one_column_per_method_with_quotes_media_and_a_similar_link(c
     setup(conn, data_dir, write_meta, write_media)
     page = render_page(conn, {"q": "猫"}, lambda text: [1.0] + [0.0] * 767, lambda text: [1.0] + [0.0] * 2047)
     assert page.count("<section>") == len(COLUMNS)
-    assert "全文検索" in page and "Qwen（画像）" in page
+    assert "全文検索" in page and "Qwen（画像と動画）" in page
     # 埋め込みのない列は空になり、全文検索の列に結果が出る。
     assert "見つかりませんでした" in page
     assert "猫の写真 &lt;b&gt;太字&lt;/b&gt;" in page

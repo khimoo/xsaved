@@ -46,4 +46,5 @@ def delete(conn: psycopg.Connection, data_dir: Path, tweet_id: int) -> list[int]
     with conn.transaction():
         conn.execute("DELETE FROM tweets WHERE id = ANY(%s)", (doomed,))
         conn.execute("DELETE FROM images i WHERE NOT EXISTS (SELECT 1 FROM media m WHERE m.sha256 = i.sha256)")
+        conn.execute("DELETE FROM videos v WHERE NOT EXISTS (SELECT 1 FROM media m WHERE m.sha256 = v.sha256)")
     return doomed

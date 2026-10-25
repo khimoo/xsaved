@@ -170,6 +170,10 @@ def sync_media(conn: psycopg.Connection, data_dir: Path) -> None:
         "INSERT INTO images (sha256) SELECT DISTINCT sha256 FROM media WHERE kind = 'photo'"
         " ON CONFLICT (sha256) DO NOTHING"
     )
+    conn.execute(
+        "INSERT INTO videos (sha256) SELECT DISTINCT sha256 FROM media WHERE kind = 'video'"
+        " ON CONFLICT (sha256) DO NOTHING"
+    )
 
 
 def root_condition(source: str) -> str:

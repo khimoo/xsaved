@@ -143,6 +143,8 @@ def main(argv: list[str] | None = None) -> int:
     tag_parser = commands.add_parser("tag", help="tag images that have not been tagged yet with PixAI Tagger")
     tag_parser.add_argument("--limit", type=int)
     commands.add_parser("tag-names", help="fetch Danbooru names for tags that have none yet")
+    commands.add_parser(
+        "frames", help="embed and tag video frames, from coarse to fine intervals, until every frame is done")
     embed_parser = commands.add_parser("embed", help="compute embeddings that are missing or outdated")
     embed_parser.add_argument("target", choices=("text", "images"))
     search_parser = commands.add_parser("search", help="search saved tweets with a sentence")
@@ -219,6 +221,25 @@ def main(argv: list[str] | None = None) -> int:
             saved, failed = fetch_tag_names(conn)
             print(f"fetched names for {saved} tags, {failed} failed")
             return 1 if failed else 0
+        if args.command == "frames":
+            from .embed import QWEN, free_gpu, gpu_lock, label, load_qwen, shrink
+            from .frames import OpenCvVideo, run_frames
+            from .tagger import label as tagger_label
+            from .tagger import pixai_predictor
+
+            def load_encoder():
+                model = load_qwen()
+                return lambda frames: model.encode([shrink(frame) for frame in frames])
+
+            with gpu_lock(os.environ.get("XSAVED_GPU_LOCK")):
+                embedded, tagged, unreadable = run_frames(
+                    conn, data_dir, OpenCvVideo, load_encoder, pixai_predictor,
+                    model_label=label(QWEN), tagger_label=tagger_label(), release=free_gpu)
+            print(f"embedded {embedded} frames, tagged {tagged} frames")
+            if unreadable:
+                print(f"could not read {len(unreadable)} frames: "
+                      + " ".join(f"{sha256[:12]}#{slot}" for sha256, slot in unreadable), file=sys.stderr)
+            return 0
         if args.command == "embed":
             from .embed import gpu_lock, run_embed_images, run_embed_text
 

@@ -247,10 +247,11 @@ def free_gpu() -> None:
     torch.cuda.empty_cache()
 
 
-def shrink(path: Path):
+def shrink(source):
+    """画像のファイルか、動画から取り出したフレーム（PIL の画像）を、埋め込む大きさに縮める。"""
     from PIL import Image
 
-    image = Image.open(path).convert("RGB")
+    image = (source if isinstance(source, Image.Image) else Image.open(source)).convert("RGB")
     image.thumbnail((IMAGE_SIDE, IMAGE_SIDE))
     return image
 

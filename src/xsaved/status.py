@@ -16,7 +16,11 @@ COUNTS = {
     " WHERE NOT EXISTS (SELECT 1 FROM image_qwen e WHERE e.sha256 = i.sha256)",
     "images_without_tags": "SELECT count(*) FROM images i"
     " WHERE NOT EXISTS (SELECT 1 FROM image_taggings g WHERE g.sha256 = i.sha256)",
-    "tags_without_names": "SELECT count(DISTINCT tag) FROM image_tags t"
+    "videos_without_duration": "SELECT count(*) FROM videos WHERE slots IS NULL",
+    # 長さを知っている動画の、フレームを取り出す位置のうち、まだ計算していない数。
+    "frames_without_qwen": "SELECT coalesce(sum(slots), 0) - (SELECT count(*) FROM frame_qwen) FROM videos",
+    "frames_without_tags": "SELECT coalesce(sum(slots), 0) - (SELECT count(*) FROM frame_taggings) FROM videos",
+    "tags_without_names": "SELECT count(*) FROM (SELECT tag FROM image_tags UNION SELECT tag FROM frame_tags) t"
     " WHERE NOT EXISTS (SELECT 1 FROM tag_names n WHERE n.tag = t.tag)",
 }
 
