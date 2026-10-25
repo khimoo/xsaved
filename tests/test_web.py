@@ -1,5 +1,5 @@
 from xsaved.ingest import ingest
-from xsaved.web import media_file, render_page
+from xsaved.web import COLUMNS, media_file, render_page
 
 L, Q = 1_900_000_000_000_000_100, 1_900_000_000_000_000_101
 
@@ -16,7 +16,7 @@ def test_page_shows_one_column_per_method_with_quotes_media_and_a_similar_link(c
                                                                                write_media):
     setup(conn, data_dir, write_meta, write_media)
     page = render_page(conn, {"q": "猫"}, lambda text: [1.0] + [0.0] * 767, lambda text: [1.0] + [0.0] * 2047)
-    assert page.count("<section>") == 4
+    assert page.count("<section>") == len(COLUMNS)
     assert "全文検索" in page and "Qwen（画像）" in page
     # 埋め込みのない列は空になり、全文検索の列に結果が出る。
     assert "見つかりませんでした" in page
@@ -103,8 +103,8 @@ def test_cached_columns_load_only_slices_and_never_repeat_search(monkeypatch):
     page = web.render_page(None, {"q": "猫"}, None, None, cache)
     token = re.search(r'data-result="([^"]+)"', page)[1]
     assert searched == [(mode, None) for mode, _ in web.COLUMNS]
-    assert loaded == [ids[:20]] * 4
-    assert page.count("<article>") == 80
+    assert loaded == [ids[:20]] * len(web.COLUMNS)
+    assert page.count("<article>") == 20 * len(web.COLUMNS)
     assert f"card-{ids[20]}" not in page
     assert "overflow-y: auto" in page
     searched.clear()
@@ -216,7 +216,7 @@ def test_more_http_returns_utf8_json_and_preserves_results_after_failure(monkeyp
         assert result["html"].count("<article>") == 20
         _, body = get(f"/more?result={token}&mode=ruri&offset=40")
         assert json.loads(body)["html"].count("<article>") == 3
-        assert len(searches) == 4
+        assert len(searches) == len(web.COLUMNS)
         for suffix, status in ((f"result={token}&mode=rrf&offset=0", 400),
                                (f"result={token}&mode=ruri&offset=-1", 400),
                                (f"result={token}&mode=ruri&offset=44", 400),
@@ -334,7 +334,7 @@ def test_nonempty_query_returns_from_similar_to_regular_search(conn, data_dir, w
     ingest(conn, data_dir)
     page = render_page(conn, {"similar": str(L), "q": "new query", "source": "bookmarks"},
                        lambda _: [1.0] + [0.0] * 767, lambda _: [1.0] + [0.0] * 2047)
-    assert page.count("<section>") == 4
+    assert page.count("<section>") == len(COLUMNS)
     assert "全文検索" in page
     assert "new query</p>" in page
     assert '<h2>似たツイート</h2>' not in page
@@ -356,3 +356,16 @@ def test_empty_query_keeps_similar_when_source_changes(conn, data_dir, write_met
             assert "origin</p>" in page
             assert f'type="hidden" name="similar" value="{L}"' in page
             assert f'<option value="{source}" selected>' in page
+
+
+def test_tag_column_is_in_search_but_not_in_similar(conn, data_dir, write_meta, write_media):
+    setup(conn, data_dir, write_meta, write_media)
+
+    def broken(text):
+        raise RuntimeError("out of GPU memory")
+
+    page = render_page(conn, {"q": "猫"}, broken, broken)
+    assert "PixAI タグ（作品とキャラクター）" in page
+    # タグの検索はモデルを使わないので、意味検索が失敗しても動く。
+    assert page.count("検索に失敗しました") == 3
+    assert "PixAI タグ" not in render_page(conn, {"similar": str(L)}, None, None)

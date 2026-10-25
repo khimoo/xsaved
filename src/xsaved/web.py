@@ -14,7 +14,7 @@ import psycopg
 
 from .embed import GpuBusy
 from .ingest import root_condition
-from .search import search, similar
+from .search import SIMILAR_MODES, search, similar
 
 LIMIT = 20
 # 検索方法ごとに独立した列で見せる。RRF で一本にまとめると、一つの方法だけが見つけたツイート
@@ -24,6 +24,7 @@ COLUMNS = (
     ("qwen3vl-text", "Qwen（本文とOCR）"),
     ("qwen3vl-image", "Qwen（画像）"),
     ("fulltext", "全文検索"),
+    ("tags", "PixAI タグ（作品とキャラクター）"),
 )
 # 引用の連鎖を辿る深さの上限。quotes に輪ができていても止まるようにする。
 MAX_DEPTH = 10
@@ -241,10 +242,10 @@ def render_page(conn: psycopg.Connection, params: dict[str, str],
     if show_similar:
         origin = int(params["similar"])
         heading = "".join(f"<h2>似たツイート</h2>{render_card(c, source=source)}" for c in load_cards(conn, [origin]))
-        # 全文検索は、起点にする文字列がないので使わない。
+        # 全文検索とタグの検索は、起点にする検索語がないので使わない。
         columns = "".join(render_column(conn, title, lambda mode=mode: similar(conn, origin, mode, source=source, candidates=None),
                                         rankings=rankings, mode=mode, token=token, source=source)
-                          for mode, title in COLUMNS if mode != "fulltext")
+                          for mode, title in COLUMNS if mode in SIMILAR_MODES)
     elif query:
         columns = "".join(
             render_column(conn, title, lambda mode=mode: search(

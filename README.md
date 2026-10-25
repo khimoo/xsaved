@@ -11,7 +11,7 @@ X でいいね・ブックマークしたツイートを、本文、画像、動
 - `XSAVED_X_USER`：いいね欄を取得する X のユーザー名。
 - `XSAVED_COOKIES_FROM_BROWSER`：X のログイン状態を読むブラウザ。既定は `firefox`。
 - `XSAVED_GALLERY_DL`：gallery-dl の実行ファイル。既定は PATH の `gallery-dl`。
-- `XSAVED_GPU_LOCK`：`xsaved embed` が排他ロックを取るファイル。設定すると、同じファイルを指すほかの `xsaved embed` と順番に GPU を使う。ファイルは読み取りで開くので、あらかじめ作っておく。設定しなければロックを取らない。`search` と `serve` は、モデルを読み込むときにロックを待たずに試し、取れなければモデルを使う検索をせずに失敗する。取れたら、終了するまでロックを持つ。
+- `XSAVED_GPU_LOCK`：`xsaved embed` と `xsaved tag` が排他ロックを取るファイル。設定すると、同じファイルを指すほかの実行と順番に GPU を使う。ファイルは読み取りで開くので、あらかじめ作っておく。設定しなければロックを取らない。`search` と `serve` は、モデルを読み込むときにロックを待たずに試し、取れなければモデルを使う検索をせずに失敗する。取れたら、終了するまでロックを持つ。
 
 ```
 python -m xsaved migrate               スキーマを適用する
@@ -28,7 +28,8 @@ python -m xsaved status                処理が終わっていない件数と�
 python -m xsaved ocr                   まだ読んでいない画像の文字を読む（CPU）
 python -m xsaved embed text            本文の埋め込みを、ないものと入力が変わったものについて計算する（GPU）
 python -m xsaved embed images          画像の埋め込みを同じように計算する（GPU）
-python -m xsaved search <文章>          保存ツイートを検索する。--mode で rrf（既定）、ruri、qwen3vl-text、qwen3vl-image、fulltext を選ぶ
+python -m xsaved tag                   まだかけていない画像に PixAI Tagger をかけ、作品とキャラクターのタグを付ける（GPU）。新しいタグの別名を Danbooru から取得する
+python -m xsaved search <文章>          保存ツイートを検索する。--mode で rrf（既定）、ruri、qwen3vl-text、qwen3vl-image、fulltext、tags を選ぶ。tags は作品とキャラクターのタグで探し、rrf には入らない
 python -m xsaved similar <ID>          保存したツイートに似た保存ツイートを探す
 python -m xsaved serve                 検索と似たツイートの検索を、ブラウザから使う Web UI を http://127.0.0.1:8765/ で開く（--port で変える）。結果は検索方法ごとの列に並ぶ
 ```
@@ -40,7 +41,7 @@ python -m xsaved serve                 検索と似たツイートの検索を�
 
 Web UI の各列は独立してスクロールでき、「もっと表示」で20件ずつ追加する。全順位は検索時に保持するため、追加表示で検索やモデル計算は繰り返さない。古いページは結果が保持されなくなり、再検索が必要になる場合がある。
 
-`ocr`、`embed`、`search`、`serve` は、`ml` の追加の依存（ROCm 版の torch、sentence-transformers、RapidOCR）を使う。uv が取得する Python と wheel を動かすため、FHS 環境の中で実行する。
+`ocr`、`embed`、`tag`、`search`、`serve` は、`ml` の追加の依存（ROCm 版の torch、sentence-transformers、RapidOCR、timm）を使う。uv が取得する Python と wheel を動かすため、FHS 環境の中で実行する。
 
 ```
 uv run --extra ml python -m xsaved search "鶏肉の焼き方"

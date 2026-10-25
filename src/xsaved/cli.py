@@ -140,6 +140,9 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("status", help="show counts of unfinished work and the last runs")
     ocr_parser = commands.add_parser("ocr", help="read text in images that have not been read yet")
     ocr_parser.add_argument("--limit", type=int)
+    tag_parser = commands.add_parser(
+        "tag", help="tag images with PixAI Tagger and fetch Danbooru names for new tags")
+    tag_parser.add_argument("--limit", type=int)
     embed_parser = commands.add_parser("embed", help="compute embeddings that are missing or outdated")
     embed_parser.add_argument("target", choices=("text", "images"))
     search_parser = commands.add_parser("search", help="search saved tweets with a sentence")
@@ -201,6 +204,15 @@ def main(argv: list[str] | None = None) -> int:
 
             print(f"read {run_ocr(conn, data_dir, rapidocr_reader(), limit=args.limit)} images")
             return 0
+        if args.command == "tag":
+            from .embed import gpu_lock
+            from .tagger import fetch_tag_names, pixai_predictor, run_tagging
+
+            with gpu_lock(os.environ.get("XSAVED_GPU_LOCK")):
+                print(f"tagged {run_tagging(conn, data_dir, pixai_predictor(), limit=args.limit)} images")
+            saved, failed = fetch_tag_names(conn)
+            print(f"fetched names for {saved} tags, {failed} failed")
+            return 1 if failed else 0
         if args.command == "embed":
             from .embed import gpu_lock, run_embed_images, run_embed_text
 

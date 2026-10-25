@@ -18,6 +18,8 @@ ml = [
     "onnxruntime",
     # GUI 用の opencv-python は libGL を要求し、FHS 環境に無いので失敗する。同じ cv2 を持つ headless 版に差し替える。
     "opencv-python-headless",
+    # PixAI Tagger のモデルの定義（リポジトリの tagger_pipeline.py）が import する。
+    "timm==1.0.20",
 ]
 
 [project.scripts]

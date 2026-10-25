@@ -14,6 +14,10 @@ COUNTS = {
     " AND NOT EXISTS (SELECT 1 FROM tweet_qwen e WHERE e.tweet_id = t.id)",
     "images_without_qwen": "SELECT count(*) FROM images i"
     " WHERE NOT EXISTS (SELECT 1 FROM image_qwen e WHERE e.sha256 = i.sha256)",
+    "images_without_tags": "SELECT count(*) FROM images i"
+    " WHERE NOT EXISTS (SELECT 1 FROM image_taggings g WHERE g.sha256 = i.sha256)",
+    "tags_without_names": "SELECT count(DISTINCT tag) FROM image_tags t"
+    " WHERE NOT EXISTS (SELECT 1 FROM tag_names n WHERE n.tag = t.tag)",
 }
 
 

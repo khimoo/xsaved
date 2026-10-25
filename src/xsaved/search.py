@@ -9,7 +9,7 @@ from .ingest import load_chains, root_condition
 # Reciprocal Rank Fusion の定数。元の論文と多くの実装が使う値。
 K = 60
 CANDIDATES = 100
-SEARCH_MODES = ("rrf", "ruri", "qwen3vl-text", "qwen3vl-image", "fulltext")
+SEARCH_MODES = ("rrf", "ruri", "qwen3vl-text", "qwen3vl-image", "fulltext", "tags")
 SIMILAR_MODES = ("rrf", "ruri", "qwen3vl-text", "qwen3vl-image")
 
 
@@ -84,11 +84,49 @@ def fulltext(conn: psycopg.Connection, query: str, *, source: str = "all", candi
     return [tweet_id for (tweet_id,) in rows]
 
 
+def like_pattern(word: str) -> str:
+    """word を含む文字列に当たる ILIKE のパターンを返す。word の中の % と _ はそのままの文字として扱う。"""
+    escaped = word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+def tag_search(conn: psycopg.Connection, query: str, owners: dict[str, list[int]]) -> list[int]:
+    """PixAI Tagger のタグで探す。空白で区切ったすべての語に当たるタグを持つ画像の、保存ツイートを返す。
+
+    語は、タグの名前か、Danbooru の wiki の別名（日本語名を含む）の一部に当たればよい。
+    画像の順位は、語ごとに当たったタグの確率のうち、最も低いものの高い順にする。
+    """
+    patterns = [like_pattern(word) for word in query.split()]
+    if not patterns:
+        return []
+    rows = conn.execute(
+        """
+        WITH words AS (SELECT * FROM unnest(%s::text[]) WITH ORDINALITY AS w (pattern, ord)),
+        matched AS (
+            SELECT w.ord, t.sha256, max(t.prob) AS prob
+            FROM words w JOIN image_tags t ON t.tag ILIKE w.pattern OR EXISTS (
+                SELECT 1 FROM tag_names n, unnest(n.names) AS name WHERE n.tag = t.tag AND name ILIKE w.pattern)
+            GROUP BY w.ord, t.sha256
+        )
+        SELECT sha256 FROM matched GROUP BY sha256 HAVING count(*) = %s ORDER BY min(prob) DESC, sha256
+        """,
+        (patterns, len(patterns)),
+    )
+    found: dict[int, None] = {}
+    for (sha256,) in rows:
+        for tweet_id in owners.get(sha256, []):
+            found.setdefault(tweet_id)
+    return list(found)
+
+
 def search(conn: psycopg.Connection, query: str, mode: str,
            encode_ruri: Callable[[str], list[float]], encode_qwen: Callable[[str], list[float]],
            *, source: str = "all", candidates: int | None = CANDIDATES) -> list[int]:
     lists = []
     owners = chain_owners(load_chains(conn, source=source)[1]) if mode != "fulltext" else {}
+    if mode == "tags":
+        # 意味検索と違い、モデルも GPU も使わない。RRF の合算には入れない。
+        return tag_search(conn, query, image_owners(conn, owners))
     if mode in ("rrf", "ruri"):
         ruri = vector_literal(encode_ruri(RURI_QUERY_PREFIX + query))
         lists.append(nearest_tweets(conn, "tweet_ruri", [ruri], owners, candidates=candidates))

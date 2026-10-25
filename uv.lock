@@ -794,6 +794,22 @@ wheels = [
 ]
 
 [[package]]
+name = "timm"
+version = "1.0.20"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "huggingface-hub", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "pyyaml", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "safetensors", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "torch", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "torchvision", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/b5/ba/6f5d96622a4a9fc315da53f58b3ca224c66015efe40aa191df0d523ede7c/timm-1.0.20.tar.gz", hash = "sha256:7468d32a410c359181c1ef961f49c7e213286e0c342bfb898b99534a4221fc54", size = 2360052, upload-time = "2025-09-21T17:26:35.492Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c5/74/5573615570bf010f788e977ac57c4b49db0aaf6d634134f6a9212d8dcdfd/timm-1.0.20-py3-none-any.whl", hash = "sha256:f6e62f780358476691996c47aa49de87b95cc507edf923c3042f74a07e45b7fe", size = 2504047, upload-time = "2025-09-21T17:26:33.487Z" },
+]
+
+[[package]]
 name = "tokenizers"
 version = "0.23.3"
 source = { registry = "https://pypi.org/simple" }
@@ -929,6 +945,7 @@ ml = [
     { name = "pytorch-triton-rocm", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
     { name = "rapidocr", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
     { name = "sentence-transformers", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "timm", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
     { name = "torch", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
     { name = "torchvision", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
     { name = "transformers", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
@@ -943,6 +960,7 @@ requires-dist = [
     { name = "pytorch-triton-rocm", marker = "extra == 'ml'", specifier = "==3.5.1", index = "https://download.pytorch.org/whl/rocm6.4" },
     { name = "rapidocr", marker = "extra == 'ml'", specifier = "==3.10.0" },
     { name = "sentence-transformers", marker = "extra == 'ml'", specifier = "==6.1.0" },
+    { name = "timm", marker = "extra == 'ml'", specifier = "==1.0.20" },
     { name = "torch", marker = "extra == 'ml'", specifier = "==2.9.1+rocm6.4", index = "https://download.pytorch.org/whl/rocm6.4" },
     { name = "torchvision", marker = "extra == 'ml'", specifier = "==0.24.1+rocm6.4", index = "https://download.pytorch.org/whl/rocm6.4" },
     { name = "transformers", marker = "extra == 'ml'", specifier = "==5.20.2" },
