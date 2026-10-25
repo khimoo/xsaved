@@ -15,8 +15,8 @@ from . import db
 
 TAGGER = ("pixai-labs/pixai-tagger-v1.0", "9fe10addf9326e292da8a85a98ea74cd91b41771")
 CATEGORIES = ("copyright", "character")
-DANBOORU_WIKI = "https://danbooru.donmai.us/wiki_pages/{}.json"
-# Danbooru の API に、一つずつ間を空けて問い合わせる。
+DANBOORU = "https://danbooru.donmai.us"
+# Danbooru の API の説明（help:api）は、長く続ける読み取りを毎秒 1 回程度に抑えるよう求めている。
 DANBOORU_INTERVAL = 1.0
 
 Predictor = Callable[[Path], list[tuple[str, str, float]]]
@@ -103,29 +103,56 @@ def run_tagging(conn: psycopg.Connection, data_dir: Path, predict: Predictor,
     return done
 
 
-def danbooru_names(tag: str) -> list[str] | None:
-    """Danbooru の wiki に登録されたタグの別名を返す。wiki がなければ空、問い合わせに失敗したら None を返す。"""
-    request = urllib.request.Request(DANBOORU_WIKI.format(urllib.parse.quote(tag, safe="")),
-                                     headers={"User-Agent": "xsaved"})
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            return list(json.load(response).get("other_names") or [])
-    except urllib.error.HTTPError as e:
-        return [] if e.code == 404 else None
-    except (OSError, http.client.HTTPException, ValueError):
-        return None
+class Danbooru:
+    """Danbooru の API を、問い合わせの間を interval 秒以上空けて呼ぶ。"""
+
+    def __init__(self, interval: float = DANBOORU_INTERVAL):
+        self.interval = interval
+        self.last = None
+
+    def get(self, path: str, **params: str):
+        """path の JSON を返す。404 なら None を返し、ほかの失敗は例外にする。"""
+        if self.last is not None:
+            time.sleep(max(0.0, self.last + self.interval - time.monotonic()))
+        query = f"?{urllib.parse.urlencode(params)}" if params else ""
+        request = urllib.request.Request(f"{DANBOORU}/{path}.json{query}", headers={"User-Agent": "xsaved"})
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            raise
+        finally:
+            self.last = time.monotonic()
+
+    def wiki(self, tag: str):
+        return self.get(f"wiki_pages/{urllib.parse.quote(tag, safe='')}")
+
+    def names(self, tag: str) -> list[str] | None:
+        """タグの wiki に登録された別名を返す。別名がなければ空、問い合わせに失敗したら None を返す。"""
+        try:
+            page = self.wiki(tag)
+            if page is None:
+                # PixAI Tagger の語彙には、Danbooru で改名される前のタグ名がある。古い名前には wiki がないので、
+                # 改名先の wiki を読む。
+                aliases = self.get("tag_aliases", **{"search[antecedent_name]": tag, "search[status]": "active"})
+                if aliases:
+                    page = self.wiki(aliases[0]["consequent_name"])
+        except (OSError, http.client.HTTPException, ValueError, KeyError):
+            return None
+        return list((page or {}).get("other_names") or [])
 
 
-def fetch_tag_names(conn: psycopg.Connection, lookup: Callable[[str], list[str] | None] = danbooru_names,
-                    interval: float = DANBOORU_INTERVAL) -> tuple[int, int]:
+def fetch_tag_names(conn: psycopg.Connection, lookup: Callable[[str], list[str] | None] | None = None
+                    ) -> tuple[int, int]:
     """別名をまだ持たないタグについて、別名を取得して保存する。保存した件数と、取得に失敗した件数を返す。"""
+    lookup = lookup or Danbooru().names
     tags = [tag for (tag,) in conn.execute(
         "SELECT DISTINCT tag FROM image_tags t WHERE NOT EXISTS (SELECT 1 FROM tag_names n WHERE n.tag = t.tag)"
         " ORDER BY tag")]
     saved = failed = 0
-    for i, tag in enumerate(tags):
-        if i:
-            time.sleep(interval)
+    for tag in tags:
         names = lookup(tag)
         if names is None:
             # 回線や Danbooru の障害は、次の実行で問い合わせ直す。

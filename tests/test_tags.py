@@ -1,9 +1,14 @@
 import http.client
+import io
+import json
+import time
+import urllib.error
+import urllib.parse
 import urllib.request
 
 from xsaved.ingest import ingest
 from xsaved.search import search
-from xsaved.tagger import danbooru_names, fetch_tag_names, run_tagging
+from xsaved.tagger import DANBOORU, Danbooru, fetch_tag_names, run_tagging
 
 L, M, Q = 1_900_000_000_000_000_300, 1_900_000_000_000_000_301, 1_900_000_000_000_000_302
 
@@ -71,11 +76,55 @@ def test_names_are_fetched_once_and_failures_are_retried(conn, data_dir, write_m
         asked.append(tag_name)
         return None if len(asked) == 1 else (["ブルアカ"] if tag_name == "blue_archive" else [])
 
-    assert fetch_tag_names(conn, lookup, interval=0) == (1, 1)
-    assert fetch_tag_names(conn, lookup, interval=0) == (1, 0)
+    assert fetch_tag_names(conn, lookup) == (1, 1)
+    assert fetch_tag_names(conn, lookup) == (1, 0)
     assert dict(conn.execute("SELECT tag, names FROM tag_names").fetchall()) == {
         "blue_archive": ["ブルアカ"], "no_wiki": []}
-    assert fetch_tag_names(conn, lookup, interval=0) == (0, 0)
+    assert fetch_tag_names(conn, lookup) == (0, 0)
+
+
+def alias_url(tag_name):
+    return f"{DANBOORU}/tag_aliases.json?" + urllib.parse.urlencode(
+        {"search[antecedent_name]": tag_name, "search[status]": "active"})
+
+
+def fake_danbooru(monkeypatch, responses):
+    """URL ごとの JSON を返す。responses にない URL は 404 にする。"""
+    requested = []
+
+    def urlopen(request, timeout):
+        requested.append((request.full_url, time.monotonic()))
+        if request.full_url not in responses:
+            raise urllib.error.HTTPError(request.full_url, 404, "Not Found", None, None)
+        return io.BytesIO(json.dumps(responses[request.full_url]).encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    return requested
+
+
+def test_renamed_tag_takes_names_from_the_wiki_of_its_new_name(monkeypatch):
+    fake_danbooru(monkeypatch, {
+        alias_url("ace_of_diamond"): [{"consequent_name": "daiya_no_ace"}],
+        f"{DANBOORU}/wiki_pages/daiya_no_ace.json": {"other_names": ["ダイヤのA"]},
+    })
+    assert Danbooru(interval=0).names("ace_of_diamond") == ["ダイヤのA"]
+
+
+def test_tag_without_wiki_or_alias_has_empty_names(monkeypatch):
+    fake_danbooru(monkeypatch, {alias_url("no_wiki"): []})
+    assert Danbooru(interval=0).names("no_wiki") == []
+
+
+def test_requests_to_danbooru_are_spaced_by_the_interval(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    requested = fake_danbooru(monkeypatch, {
+        alias_url("ace_of_diamond"): [{"consequent_name": "daiya_no_ace"}],
+        f"{DANBOORU}/wiki_pages/daiya_no_ace.json": {"other_names": []},
+    })
+    Danbooru(interval=1).names("ace_of_diamond")
+    assert [at for _, at in requested] == [100.0, 101.0, 102.0]
 
 
 def test_dropped_danbooru_connection_counts_as_failed_lookup(monkeypatch):
@@ -83,4 +132,4 @@ def test_dropped_danbooru_connection_counts_as_failed_lookup(monkeypatch):
         raise http.client.RemoteDisconnected("Remote end closed connection without response")
 
     monkeypatch.setattr(urllib.request, "urlopen", urlopen)
-    assert danbooru_names("blue_archive") is None
+    assert Danbooru(interval=0).names("blue_archive") is None
