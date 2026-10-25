@@ -65,7 +65,7 @@ def test_ocr_reads_each_image_once_and_updates_search_text(conn, data_dir, write
     assert run_ocr(conn, data_dir, reader, engine="fake") == 0
     assert sorted(read) == [f"{L}_1.jpg", f"{Q}_1.jpg"]
     texts = dict(conn.execute("SELECT id, search_text FROM tweets").fetchall())
-    assert texts[M] == "これ便利\n便利な道具\nOCR:tool"
+    assert texts[M] == "これ便利\n便利な道具\nOCR:tool\n@author Author\n@author Author"
 
 
 def test_embeddings_are_recomputed_only_when_input_changes(conn, data_dir, write_meta, write_media):

@@ -86,7 +86,7 @@ def test_quote_chain(conn, data_dir, write_meta):
     state = tweets(conn)
     assert state[Q] == (False, "")
     assert state[R] == (False, "")
-    assert state[L] == (True, "いいねした\n引用元\n引用元の引用元")
+    assert state[L] == (True, "いいねした\n引用元\n引用元の引用元\n@author Author\n@author Author\n@author Author")
 
 
 def test_orphan_quote_is_not_registered(conn, data_dir, write_meta):
@@ -112,10 +112,12 @@ def test_ocr_text_is_searchable(conn, data_dir, write_meta, write_media):
     conn.execute("UPDATE images SET ocr_text = '並行サブエージェントに分割します'")
     refresh_search_text(conn)
 
-    assert tweets(conn)[WITH_PHOTOS][1] == "スライド\n並行サブエージェントに分割します"
+    assert tweets(conn)[WITH_PHOTOS][1] == "スライド\n並行サブエージェントに分割します\n@author Author"
     conn.execute("SET enable_seqscan = off")
     found = conn.execute("SELECT id FROM tweets WHERE search_text &@~ 'サブエージェント'").fetchall()
     assert found == [(WITH_PHOTOS,)]
+    # 投稿者の ID でも見つかる。
+    assert conn.execute("SELECT id FROM tweets WHERE search_text &@~ 'author'").fetchall() == [(WITH_PHOTOS,)]
 
 
 def test_failed_ingest_is_recorded(conn, data_dir, write_meta):

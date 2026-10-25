@@ -215,6 +215,12 @@ def refresh_search_text(conn: psycopg.Connection, tweet_ids=None) -> None:
         " WHERE m.kind = 'photo' AND coalesce(i.ocr_text, '') <> '' ORDER BY m.tweet_id, m.num"
     ):
         ocr.setdefault(tweet_id, []).append(text)
+    # 投稿者の ID と表示名でも全文検索で見つかるようにする。本文のベクトルには入れない。
+    authors = {
+        tweet_id: " ".join(part for part in (f"@{name}" if name else "", nick or "") if part)
+        for tweet_id, name, nick in conn.execute(
+            "SELECT id, metadata->'author'->>'name', metadata->'author'->>'nick' FROM tweets")
+    }
 
     targets = contents.keys() if tweet_ids is None else [t for t in tweet_ids if t in contents]
     updates = []
@@ -224,6 +230,7 @@ def refresh_search_text(conn: psycopg.Connection, tweet_ids=None) -> None:
             chain = chains[tweet_id]
             parts = [contents[t] for t in chain if contents[t]]
             parts += [ocr_text for t in chain for ocr_text in ocr.get(t, [])]
+            parts += [authors[t] for t in chain if authors.get(t)]
             text = "\n".join(parts)
         updates.append((text, tweet_id, text))
     with conn.cursor() as cursor:
