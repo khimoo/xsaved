@@ -1,4 +1,5 @@
 """PixAI Tagger で、画像に作品とキャラクターのタグを付ける。"""
+import http.client
 import json
 import sys
 import time
@@ -111,7 +112,7 @@ def danbooru_names(tag: str) -> list[str] | None:
             return list(json.load(response).get("other_names") or [])
     except urllib.error.HTTPError as e:
         return [] if e.code == 404 else None
-    except (urllib.error.URLError, TimeoutError, ValueError):
+    except (OSError, http.client.HTTPException, ValueError):
         return None
 
 

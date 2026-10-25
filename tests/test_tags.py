@@ -1,6 +1,9 @@
+import http.client
+import urllib.request
+
 from xsaved.ingest import ingest
 from xsaved.search import search
-from xsaved.tagger import fetch_tag_names, run_tagging
+from xsaved.tagger import danbooru_names, fetch_tag_names, run_tagging
 
 L, M, Q = 1_900_000_000_000_000_300, 1_900_000_000_000_000_301, 1_900_000_000_000_000_302
 
@@ -73,3 +76,11 @@ def test_names_are_fetched_once_and_failures_are_retried(conn, data_dir, write_m
     assert dict(conn.execute("SELECT tag, names FROM tag_names").fetchall()) == {
         "blue_archive": ["ブルアカ"], "no_wiki": []}
     assert fetch_tag_names(conn, lookup, interval=0) == (0, 0)
+
+
+def test_dropped_danbooru_connection_counts_as_failed_lookup(monkeypatch):
+    def urlopen(request, timeout):
+        raise http.client.RemoteDisconnected("Remote end closed connection without response")
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    assert danbooru_names("blue_archive") is None
