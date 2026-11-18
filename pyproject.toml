@@ -21,6 +21,17 @@ ml = [
     # PixAI Tagger のモデルの定義（リポジトリの tagger_pipeline.py）が import する。
     "timm==1.0.20",
 ]
+ml-cpu = [
+    "sentence-transformers==6.1.0",
+    "transformers==5.20.2",
+    "torch==2.9.1+cpu",
+    "torchvision==0.24.1+cpu",
+    "pillow",
+    "rapidocr==3.10.0",
+    "onnxruntime",
+    "opencv-python-headless",
+    "timm==1.0.20",
+]
 
 [project.scripts]
 xsaved = "xsaved.cli:main"
@@ -42,13 +53,25 @@ testpaths = ["tests"]
 [tool.uv]
 environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
 override-dependencies = ["opencv-python; sys_platform == 'never'"]
+conflicts = [[{ extra = "ml" }, { extra = "ml-cpu" }]]
 
 [tool.uv.sources]
-torch = { index = "pytorch-rocm" }
-torchvision = { index = "pytorch-rocm" }
-pytorch-triton-rocm = { index = "pytorch-rocm" }
+torch = [
+    { index = "pytorch-rocm", extra = "ml" },
+    { index = "pytorch-cpu", extra = "ml-cpu" },
+]
+torchvision = [
+    { index = "pytorch-rocm", extra = "ml" },
+    { index = "pytorch-cpu", extra = "ml-cpu" },
+]
+pytorch-triton-rocm = { index = "pytorch-rocm", extra = "ml" }
 
 [[tool.uv.index]]
 name = "pytorch-rocm"
 url = "https://download.pytorch.org/whl/rocm6.4"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
 explicit = true

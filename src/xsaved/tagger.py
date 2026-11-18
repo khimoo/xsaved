@@ -13,6 +13,7 @@ from typing import Any
 import psycopg
 
 from . import db
+from .embed import inference_device
 
 TAGGER = ("pixai-labs/pixai-tagger-v1.0", "9fe10addf9326e292da8a85a98ea74cd91b41771")
 CATEGORIES = ("copyright", "character")
@@ -39,7 +40,9 @@ def pixai_predictor() -> Predictor:
     sys.path.insert(0, snapshot)
     import tagger_pipeline
 
-    model = tagger_pipeline.ViTDetCls.from_pretrained(snapshot, dtype=torch.float16).to("cuda").eval()
+    device = inference_device()
+    dtype = torch.float16 if device.startswith("cuda") else torch.float32
+    model = tagger_pipeline.ViTDetCls.from_pretrained(snapshot, dtype=dtype).to(device).eval()
     config = model.config
     spans, start = {}, 0
     for category, count in config.tags_split:
@@ -56,7 +59,7 @@ def pixai_predictor() -> Predictor:
             canvas.alpha_composite(image)
             image = canvas.convert("RGB")
         x = tagger_pipeline.rescale_pad(vF.to_tensor(image), config.img_size)
-        x = vF.normalize(x, [0.5] * 3, [0.5] * 3).unsqueeze(0).to("cuda", torch.float16)
+        x = vF.normalize(x, [0.5] * 3, [0.5] * 3).unsqueeze(0).to(device, dtype)
         with torch.no_grad():
             probs = model(x).float().sigmoid()[0].cpu()
         tags = []

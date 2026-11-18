@@ -158,6 +158,8 @@ def main(argv: list[str] | None = None) -> int:
     serve_parser = commands.add_parser("serve", help="serve the search UI over HTTP")
     serve_parser.add_argument("--host", default="127.0.0.1")
     serve_parser.add_argument("--port", type=int, default=8765)
+    serve_parser.add_argument("--preload", action="store_true",
+                              help="load embedding models before serving requests")
     for target in (search_parser, similar_parser):
         target.add_argument("--source", choices=("all", "likes", "bookmarks"), default="all")
     args = parser.parse_args(argv)
@@ -181,7 +183,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "serve":
             from .web import serve
 
-            serve(conn, data_dir, args.host, args.port, *query_encoders())
+            ruri, qwen = query_encoders()
+            if args.preload:
+                # 実際に検索で使うインスタンスで短文を 1 回推論し、初回検索時のロードと初期化待ちをなくす。
+                ruri("warmup")
+                qwen("warmup")
+            serve(conn, data_dir, args.host, args.port, ruri, qwen)
             return 0
         if args.command == "fetch":
             if args.target == "likes":

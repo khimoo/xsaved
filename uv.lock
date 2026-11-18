@@ -2,12 +2,19 @@ version = 1
 revision = 3
 requires-python = ">=3.11"
 resolution-markers = [
-    "python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'",
-    "python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'",
+    "python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu'",
+    "python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu'",
+    "python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml' and extra != 'extra-6-xsaved-ml-cpu'",
+    "python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml' and extra != 'extra-6-xsaved-ml-cpu'",
+    "platform_machine == 'x86_64' and sys_platform == 'linux' and extra != 'extra-6-xsaved-ml' and extra != 'extra-6-xsaved-ml-cpu'",
 ]
 supported-markers = [
     "platform_machine == 'x86_64' and sys_platform == 'linux'",
 ]
+conflicts = [[
+    { package = "xsaved", extra = "ml" },
+    { package = "xsaved", extra = "ml-cpu" },
+]]
 
 [manifest]
 overrides = [{ name = "opencv-python", marker = "sys_platform == 'never'" }]
@@ -378,8 +385,8 @@ version = "1.31.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "flatbuffers", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
-    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'" },
-    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml') or (python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml-cpu') or (python_full_version >= '3.12' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml') or (python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml-cpu') or (python_full_version < '3.12' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
     { name = "packaging", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
     { name = "protobuf", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
 ]
@@ -397,8 +404,8 @@ name = "opencv-python-headless"
 version = "5.0.0.93"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'" },
-    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml') or (python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml-cpu') or (python_full_version >= '3.12' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml') or (python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml-cpu') or (python_full_version < '3.12' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/1d/99/76b7c80252aa83c1af16393454aafd125a0287101afe8deb0a6821af0e30/opencv_python_headless-5.0.0.93.tar.gz", hash = "sha256:b82f9831daab90b725c7c1ee1b36cb5732c367096ac76d119e64e14eb70d5f3c", size = 81817738, upload-time = "2026-07-02T07:01:06.039Z" }
 wheels = [
@@ -457,7 +464,7 @@ name = "psycopg"
 version = "3.3.6"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "typing-extensions", marker = "python_full_version < '3.13' and platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "typing-extensions", marker = "(python_full_version < '3.13' and platform_machine == 'x86_64' and sys_platform == 'linux') or (python_full_version >= '3.13' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/76/26/3ea4ca5eaea1c0debcdf7ee7c1613fbe721dc27a03c461c0817ffd8a0601/psycopg-3.3.6.tar.gz", hash = "sha256:c081f2250df751a943036e42db6df4571c66cd0aabe8291a7a506512b12007d2", size = 168171, upload-time = "2026-09-18T13:22:55.152Z" }
 wheels = [
@@ -466,7 +473,7 @@ wheels = [
 
 [package.optional-dependencies]
 binary = [
-    { name = "psycopg-binary", marker = "implementation_name != 'pypy' and platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "psycopg-binary", marker = "(implementation_name != 'pypy' and platform_machine == 'x86_64' and sys_platform == 'linux') or (implementation_name == 'pypy' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
 ]
 
 [[package]]
@@ -545,8 +552,8 @@ version = "3.10.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "colorlog", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
-    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'" },
-    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml') or (python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml-cpu') or (python_full_version >= '3.12' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml') or (python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml-cpu') or (python_full_version < '3.12' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
     { name = "omegaconf", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
     { name = "opencv-python-headless", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
     { name = "pillow", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
@@ -628,10 +635,10 @@ source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "joblib", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
     { name = "narwhals", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
-    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'" },
-    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'" },
-    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'" },
-    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml') or (python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml-cpu') or (python_full_version >= '3.12' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml') or (python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml-cpu') or (python_full_version < '3.12' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml') or (python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml-cpu') or (python_full_version >= '3.12' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml') or (python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml-cpu') or (python_full_version < '3.12' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
     { name = "threadpoolctl", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/d2/eb/eaf5e07fcc0da7149b0e084f24e54edd7441b9a89ce7e034032ae97fe3a0/scikit_learn-1.9.1.tar.gz", hash = "sha256:629cada3e33e2b9bf376cdc7614a47a4140b8aedc1d836579e359736fbd82977", size = 7786908, upload-time = "2026-09-10T18:34:04.679Z" }
@@ -703,13 +710,14 @@ version = "6.1.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "huggingface-hub", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
-    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'" },
-    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml') or (python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml-cpu') or (python_full_version >= '3.12' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml') or (python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml-cpu') or (python_full_version < '3.12' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
     { name = "scikit-learn", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
-    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'" },
-    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml') or (python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml-cpu') or (python_full_version >= '3.12' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml') or (python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml-cpu') or (python_full_version < '3.12' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
     { name = "tokenizers", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
-    { name = "torch", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "torch", version = "2.9.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+    { name = "torch", version = "2.9.1+rocm6.4", source = { registry = "https://download.pytorch.org/whl/rocm6.4" }, marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
     { name = "tqdm", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
     { name = "transformers", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
     { name = "typing-extensions", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
@@ -733,8 +741,8 @@ name = "shapely"
 version = "2.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'" },
-    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml') or (python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml-cpu') or (python_full_version >= '3.12' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml') or (python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml-cpu') or (python_full_version < '3.12' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/f3/ab/924b6e202f796d270a3041a230151f7908db5ea48c74effe6f8023e9bd05/shapely-2.2.0.tar.gz", hash = "sha256:e8865e553d874a1ec4a032057ea81fca9def37b188cd8fb550af3b3480b3f88c", size = 380326, upload-time = "2026-10-07T09:18:01.001Z" }
 wheels = [
@@ -801,8 +809,10 @@ dependencies = [
     { name = "huggingface-hub", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
     { name = "pyyaml", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
     { name = "safetensors", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
-    { name = "torch", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
-    { name = "torchvision", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "torch", version = "2.9.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+    { name = "torch", version = "2.9.1+rocm6.4", source = { registry = "https://download.pytorch.org/whl/rocm6.4" }, marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+    { name = "torchvision", version = "0.24.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+    { name = "torchvision", version = "0.24.1+rocm6.4", source = { registry = "https://download.pytorch.org/whl/rocm6.4" }, marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/b5/ba/6f5d96622a4a9fc315da53f58b3ca224c66015efe40aa191df0d523ede7c/timm-1.0.20.tar.gz", hash = "sha256:7468d32a410c359181c1ef961f49c7e213286e0c342bfb898b99534a4221fc54", size = 2360052, upload-time = "2025-09-21T17:26:35.492Z" }
 wheels = [
@@ -826,18 +836,49 @@ wheels = [
 
 [[package]]
 name = "torch"
+version = "2.9.1+cpu"
+source = { registry = "https://download.pytorch.org/whl/cpu" }
+resolution-markers = [
+    "python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'",
+    "python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'",
+]
+dependencies = [
+    { name = "filelock", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+    { name = "fsspec", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+    { name = "jinja2", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+    { name = "networkx", version = "3.6.1", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml-cpu') or (python_full_version >= '3.12' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+    { name = "networkx", version = "3.7", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml-cpu') or (python_full_version < '3.12' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+    { name = "setuptools", marker = "(python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml-cpu') or (python_full_version < '3.12' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+    { name = "sympy", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+    { name = "typing-extensions", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+]
+wheels = [
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.9.1%2Bcpu-cp311-cp311-manylinux_2_28_x86_64.whl", hash = "sha256:3de2adb9b4443dc9210ef1f1b16da3647ace53553166d6360bbbd7edd6f16e4d", upload-time = "2026-01-23T15:12:58Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.9.1%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:7417d8c565f219d3455654cb431c6d892a3eb40246055e14d645422de13b9ea1", upload-time = "2026-01-23T15:13:04Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.9.1%2Bcpu-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:39b3dff6d8fba240ae0d1bede4ca11c2531ae3b47329206512d99e17907ff74b", upload-time = "2026-01-23T15:13:12Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.9.1%2Bcpu-cp313-cp313t-manylinux_2_28_x86_64.whl", hash = "sha256:031a597147fa81b1e6d79ccf1ad3ccc7fafa27941d6cf26ff5caaa384fb20e92", upload-time = "2026-01-23T15:13:19Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.9.1%2Bcpu-cp314-cp314-manylinux_2_28_x86_64.whl", hash = "sha256:88adf5157db5da1d54b1c9fe4a6c1d20ceef00e75d854e206a87dbf69e3037dc", upload-time = "2026-01-23T15:13:23Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.9.1%2Bcpu-cp314-cp314t-manylinux_2_28_x86_64.whl", hash = "sha256:5b688445f928f13563b7418b17c57e97bf955ab559cf73cd8f2b961f8572dbb3", upload-time = "2026-01-23T15:13:29Z" },
+]
+
+[[package]]
+name = "torch"
 version = "2.9.1+rocm6.4"
 source = { registry = "https://download.pytorch.org/whl/rocm6.4" }
+resolution-markers = [
+    "python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'",
+    "python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'",
+]
 dependencies = [
-    { name = "filelock", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
-    { name = "fsspec", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
-    { name = "jinja2", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
-    { name = "networkx", version = "3.6.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'" },
-    { name = "networkx", version = "3.7", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'" },
-    { name = "pytorch-triton-rocm", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
-    { name = "setuptools", marker = "python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'" },
-    { name = "sympy", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
-    { name = "typing-extensions", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "filelock", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+    { name = "fsspec", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+    { name = "jinja2", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+    { name = "networkx", version = "3.6.1", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml') or (python_full_version >= '3.12' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+    { name = "networkx", version = "3.7", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml') or (python_full_version < '3.12' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+    { name = "pytorch-triton-rocm", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+    { name = "setuptools", marker = "(python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml') or (python_full_version < '3.12' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+    { name = "sympy", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+    { name = "typing-extensions", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
 ]
 wheels = [
     { url = "https://download-r2.pytorch.org/whl/rocm6.4/torch-2.9.1%2Brocm6.4-cp311-cp311-manylinux_2_28_x86_64.whl", hash = "sha256:5a4a6c10ee410fdff68a8102d9f53f836d755b2d1eb6502f2f2853794f31ed0a", upload-time = "2026-01-26T16:02:43Z" },
@@ -850,13 +891,40 @@ wheels = [
 
 [[package]]
 name = "torchvision"
+version = "0.24.1+cpu"
+source = { registry = "https://download.pytorch.org/whl/cpu" }
+resolution-markers = [
+    "python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'",
+    "python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'",
+]
+dependencies = [
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml-cpu') or (python_full_version >= '3.12' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml-cpu') or (python_full_version < '3.12' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+    { name = "pillow", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+    { name = "torch", version = "2.9.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+]
+wheels = [
+    { url = "https://download-r2.pytorch.org/whl/cpu/torchvision-0.24.1%2Bcpu-cp311-cp311-manylinux_2_28_x86_64.whl", hash = "sha256:1961587c5155563bc20e029101c65b480d6d5543e234c9f1bf1e7ba0b9328051", upload-time = "2025-11-15T18:12:45Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torchvision-0.24.1%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:48ff40694812292f1f75cddb517f9eef224a2e8388798a0aa191e27bf159fc5d", upload-time = "2025-11-15T18:12:45Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torchvision-0.24.1%2Bcpu-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:19eb1744686a992522bf9ab8bf4b3245c2202e93a39b1fe1fcb2b8d2ca982048", upload-time = "2025-11-15T18:12:45Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torchvision-0.24.1%2Bcpu-cp313-cp313t-manylinux_2_28_x86_64.whl", hash = "sha256:0a3fecbadc155e7bf378178029215bfcd86f2cf453fbb1d9a474f375b3d475ae", upload-time = "2025-11-15T18:12:45Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torchvision-0.24.1%2Bcpu-cp314-cp314-manylinux_2_28_x86_64.whl", hash = "sha256:e2c56fdda9e7a0f927d0d2748d756eb11e350e576efc719e9ab8a1b610213835", upload-time = "2025-11-15T18:12:45Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torchvision-0.24.1%2Bcpu-cp314-cp314t-manylinux_2_28_x86_64.whl", hash = "sha256:ad95138606b528c0c8976e6e0b184665433505c1aa87472bd31675f71d9d81c5", upload-time = "2025-11-15T18:12:45Z" },
+]
+
+[[package]]
+name = "torchvision"
 version = "0.24.1+rocm6.4"
 source = { registry = "https://download.pytorch.org/whl/rocm6.4" }
+resolution-markers = [
+    "python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'",
+    "python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'",
+]
 dependencies = [
-    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'" },
-    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'" },
-    { name = "pillow", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
-    { name = "torch", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml') or (python_full_version >= '3.12' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml') or (python_full_version < '3.12' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+    { name = "pillow", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+    { name = "torch", version = "2.9.1+rocm6.4", source = { registry = "https://download.pytorch.org/whl/rocm6.4" }, marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
 ]
 wheels = [
     { url = "https://download-r2.pytorch.org/whl/rocm6.4/torchvision-0.24.1%2Brocm6.4-cp311-cp311-manylinux_2_28_x86_64.whl", hash = "sha256:962acb123e6db181564cc265d482018db05e6817149a29a4f0b761a4f599dcf1", upload-time = "2025-11-15T18:13:04Z" },
@@ -882,8 +950,8 @@ version = "5.20.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "huggingface-hub", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
-    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'" },
-    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml') or (python_full_version < '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml-cpu') or (python_full_version >= '3.12' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
+    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml') or (python_full_version >= '3.12' and platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-6-xsaved-ml-cpu') or (python_full_version < '3.12' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
     { name = "packaging", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
     { name = "pyyaml", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
     { name = "regex", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
@@ -934,7 +1002,7 @@ name = "xsaved"
 version = "0"
 source = { editable = "." }
 dependencies = [
-    { name = "psycopg", extra = ["binary"], marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "psycopg", extra = ["binary"], marker = "(platform_machine == 'x86_64' and sys_platform == 'linux') or (platform_machine != 'x86_64' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu') or (sys_platform != 'linux' and extra == 'extra-6-xsaved-ml' and extra == 'extra-6-xsaved-ml-cpu')" },
 ]
 
 [package.optional-dependencies]
@@ -946,23 +1014,43 @@ ml = [
     { name = "rapidocr", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
     { name = "sentence-transformers", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
     { name = "timm", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
-    { name = "torch", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
-    { name = "torchvision", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "torch", version = "2.9.1+rocm6.4", source = { registry = "https://download.pytorch.org/whl/rocm6.4" }, marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "torchvision", version = "0.24.1+rocm6.4", source = { registry = "https://download.pytorch.org/whl/rocm6.4" }, marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "transformers", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+]
+ml-cpu = [
+    { name = "onnxruntime", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "opencv-python-headless", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "pillow", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "rapidocr", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "sentence-transformers", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "timm", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "torch", version = "2.9.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
+    { name = "torchvision", version = "0.24.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
     { name = "transformers", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "onnxruntime", marker = "extra == 'ml'" },
+    { name = "onnxruntime", marker = "extra == 'ml-cpu'" },
     { name = "opencv-python-headless", marker = "extra == 'ml'" },
+    { name = "opencv-python-headless", marker = "extra == 'ml-cpu'" },
     { name = "pillow", marker = "extra == 'ml'" },
+    { name = "pillow", marker = "extra == 'ml-cpu'" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2" },
-    { name = "pytorch-triton-rocm", marker = "extra == 'ml'", specifier = "==3.5.1", index = "https://download.pytorch.org/whl/rocm6.4" },
+    { name = "pytorch-triton-rocm", marker = "extra == 'ml'", specifier = "==3.5.1", index = "https://download.pytorch.org/whl/rocm6.4", conflict = { package = "xsaved", extra = "ml" } },
     { name = "rapidocr", marker = "extra == 'ml'", specifier = "==3.10.0" },
+    { name = "rapidocr", marker = "extra == 'ml-cpu'", specifier = "==3.10.0" },
     { name = "sentence-transformers", marker = "extra == 'ml'", specifier = "==6.1.0" },
+    { name = "sentence-transformers", marker = "extra == 'ml-cpu'", specifier = "==6.1.0" },
     { name = "timm", marker = "extra == 'ml'", specifier = "==1.0.20" },
-    { name = "torch", marker = "extra == 'ml'", specifier = "==2.9.1+rocm6.4", index = "https://download.pytorch.org/whl/rocm6.4" },
-    { name = "torchvision", marker = "extra == 'ml'", specifier = "==0.24.1+rocm6.4", index = "https://download.pytorch.org/whl/rocm6.4" },
+    { name = "timm", marker = "extra == 'ml-cpu'", specifier = "==1.0.20" },
+    { name = "torch", marker = "extra == 'ml'", specifier = "==2.9.1+rocm6.4", index = "https://download.pytorch.org/whl/rocm6.4", conflict = { package = "xsaved", extra = "ml" } },
+    { name = "torch", marker = "extra == 'ml-cpu'", specifier = "==2.9.1+cpu", index = "https://download.pytorch.org/whl/cpu", conflict = { package = "xsaved", extra = "ml-cpu" } },
+    { name = "torchvision", marker = "extra == 'ml'", specifier = "==0.24.1+rocm6.4", index = "https://download.pytorch.org/whl/rocm6.4", conflict = { package = "xsaved", extra = "ml" } },
+    { name = "torchvision", marker = "extra == 'ml-cpu'", specifier = "==0.24.1+cpu", index = "https://download.pytorch.org/whl/cpu", conflict = { package = "xsaved", extra = "ml-cpu" } },
     { name = "transformers", marker = "extra == 'ml'", specifier = "==5.20.2" },
+    { name = "transformers", marker = "extra == 'ml-cpu'", specifier = "==5.20.2" },
 ]
-provides-extras = ["ml"]
+provides-extras = ["ml", "ml-cpu"]

@@ -369,3 +369,39 @@ def test_tag_column_is_in_search_but_not_in_similar(conn, data_dir, write_meta, 
     # タグの検索はモデルを使わないので、意味検索が失敗しても動く。
     assert page.count("検索に失敗しました") == 3
     assert "PixAI タグ" not in render_page(conn, {"similar": str(L)}, None, None)
+
+
+def test_serve_preload_runs_both_encoders_before_serving(conn, data_dir, monkeypatch):
+    import sys
+    import types
+
+    from xsaved import cli, embed, web
+
+    events = []
+
+    def make_encoders():
+        return (
+            lambda text: events.append(("ruri", text)) or [0.0],
+            lambda text: events.append(("qwen", text)) or [0.0],
+        )
+
+    def fake_serve(c, d, host, port, ruri, qwen):
+        events.append(("serve", host, port))
+
+    monkeypatch.setattr(cli, "query_encoders", make_encoders)
+    monkeypatch.setattr(web, "serve", fake_serve)
+
+    assert cli.main(["serve", "--port", "9999"]) == 0
+    assert events == [("serve", "127.0.0.1", 9999)]
+
+    events.clear()
+    assert cli.main(["serve", "--port", "9999", "--preload"]) == 0
+    assert events == [("ruri", "warmup"), ("qwen", "warmup"), ("serve", "127.0.0.1", 9999)]
+
+    monkeypatch.delenv("XSAVED_DEVICE", raising=False)
+    monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(cuda=types.SimpleNamespace(is_available=lambda: False)))
+    assert embed.inference_device() == "cpu"
+    monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(cuda=types.SimpleNamespace(is_available=lambda: True)))
+    assert embed.inference_device() == "cuda"
+    monkeypatch.setenv("XSAVED_DEVICE", "cpu")
+    assert embed.inference_device() == "cpu"

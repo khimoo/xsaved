@@ -1,6 +1,7 @@
 import fcntl
 import gc
 import hashlib
+import os
 import sys
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -211,10 +212,19 @@ def hold_gpu_lock(path: str | None):
     return lock
 
 
+def inference_device() -> str:
+    """推論に使う PyTorch のデバイスを返す。CUDA が使えなければ CPU に落とす。"""
+    if device := os.environ.get("XSAVED_DEVICE"):
+        return device
+    import torch
+
+    return "cuda" if torch.cuda.is_available() else "cpu"
+
+
 def load_model(model: tuple[str, str], **kwargs):
     from sentence_transformers import SentenceTransformer
 
-    return SentenceTransformer(model[0], revision=model[1], device="cuda", **kwargs)
+    return SentenceTransformer(model[0], revision=model[1], device=inference_device(), **kwargs)
 
 
 def load_qwen():
@@ -244,7 +254,8 @@ def free_gpu() -> None:
     import torch
 
     gc.collect()
-    torch.cuda.empty_cache()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
 
 def shrink(source):
