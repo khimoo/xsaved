@@ -1,4 +1,5 @@
 import json
+import shlex
 import sys
 from pathlib import Path
 
@@ -6,6 +7,7 @@ import pytest
 
 from xsaved import cli
 from xsaved.fetch import ABORT_AFTER, STOPPED_AFTER
+from xsaved.ingest import ingest
 
 L, Q, R, S = (1_900_000_000_000_000_040 + i for i in range(4))
 LIKES_URL = "https://x.com/someone/likes"
@@ -240,7 +242,6 @@ def test_skip_filter_counts_only_tweets_saved_from_the_same_timeline(conn, data_
 
 @pytest.mark.parametrize("source,other", [("likes", "bookmarks"), ("bookmarks", "likes")])
 def test_media_saved_by_the_other_timeline_does_not_stop_the_fetch(conn, data_dir, write_meta, gallery_dl, source, other):
-    from xsaved.ingest import ingest
 
     new = list(range(L, L + ABORT_AFTER + 5))
     known = list(range(L + 100, L + 100 + ABORT_AFTER))
@@ -301,7 +302,6 @@ def test_retry_requests_unavailable_likes_and_reply_parents_again(conn, data_dir
 
 
 def test_retry_downloads_missing_media_without_keeping_its_metadata(conn, data_dir, write_meta, gallery_dl):
-    from xsaved.ingest import ingest
 
     write_meta("bookmarks", L, count=1)
     ingest(conn, data_dir)
@@ -351,7 +351,6 @@ def test_changed_media_stops_ingest_and_sync_until_accepted(
 @pytest.mark.parametrize("command", ["ingest", "fetch", "sync"])
 def test_publish_failure_prevents_registration(conn, data_dir, write_meta, gallery_dl, tmp_path, monkeypatch,
                                                capsys, command):
-    import shlex
 
     monkeypatch.setenv("XSAVED_PUBLISH", shlex.join([sys.executable, "-c", "raise SystemExit(7)"]))
     gallery_dl({
@@ -374,7 +373,6 @@ def test_publish_failure_prevents_registration(conn, data_dir, write_meta, galle
 def test_sync_publishes_downloads_before_fetch_records_and_ingest(
     conn, data_dir, gallery_dl, tmp_path, monkeypatch
 ):
-    import shlex
 
     calls = gallery_dl({
         LIKES_URL: {"returncode": 0, "tweets": [{"tweet_id": L}, {"tweet_id": Q, "quote_id": L}]},
@@ -407,3 +405,36 @@ def test_sync_publishes_downloads_before_fetch_records_and_ingest(
     assert f"{Q}_0.json" in events[6]["meta"]
     assert events[6]["fetches"] == []
     assert events[7]["fetches"] == [[Q]]
+
+def test_fetch_replies_publish_failure_records_nothing(conn, data_dir, write_meta, gallery_dl, monkeypatch, capsys):
+    write_meta("likes", L, reply_id=R)
+    ingest(conn, data_dir)
+    gallery_dl({status_url(R): {"returncode": 0, "tweets": [{"tweet_id": R}]}})
+    monkeypatch.setenv("XSAVED_PUBLISH", shlex.join([sys.executable, "-c", "raise SystemExit(7)"]))
+    assert cli.main(["fetch", "replies"]) == 1
+    assert conn.execute("SELECT * FROM reply_fetches").fetchall() == []
+    assert conn.execute("SELECT id FROM tweets").fetchall() == [(L,)]
+    assert conn.execute("SELECT ok FROM runs WHERE kind='fetch-replies'").fetchall() == [(False,)]
+
+
+def test_retry_publish_failure_keeps_fetch_records(conn, data_dir, write_meta, gallery_dl, monkeypatch, tmp_path):
+    gallery_dl({status_url(Q): {"returncode": 0, "tweets": []}})
+    assert cli.main(["fetch", "likejs", str(write_likejs(tmp_path / "like.js", [Q]))]) == 0
+    before = conn.execute("SELECT tweet_id, ok, fetched_at FROM likejs_fetches").fetchall()
+    assert before and before[0][1] is False
+    gallery_dl({status_url(Q): {"returncode": 0, "tweets": [{"tweet_id": Q}]}})
+    monkeypatch.setenv("XSAVED_PUBLISH", shlex.join([sys.executable, "-c", "raise SystemExit(7)"]))
+    assert cli.main(["retry"]) == 1
+    assert conn.execute("SELECT tweet_id, ok, fetched_at FROM likejs_fetches").fetchall() == before
+    assert conn.execute("SELECT id FROM tweets").fetchall() == []
+
+
+def test_retry_stops_on_changed_media(conn, data_dir, write_meta, write_media, gallery_dl, capsys):
+    write_meta("likes", L, count=1)
+    image = write_media(L, 1, b"image")
+    ingest(conn, data_dir)
+    image.write_bytes(b"")
+    gallery_dl({})
+    assert cli.main(["retry"]) == 1
+    assert "rsync" in capsys.readouterr().err
+    assert conn.execute("SELECT size FROM media").fetchall() == [(5,)]
