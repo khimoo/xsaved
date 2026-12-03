@@ -106,11 +106,15 @@ def each_frame(data_dir: Path, open_video: VideoOpener, work: Work, unreadable: 
                 yield sha256, slot, frame
 
 
-def embed_frames(conn: psycopg.Connection, data_dir: Path, open_video: VideoOpener, encode, model_label: str,
-                 work: Work, unreadable: list[tuple[str, int]]) -> int:
+def embed_frames(conn: psycopg.Connection, data_dir: Path, open_video: VideoOpener, load_encoder: Callable[[], Callable],
+                 model_label: str, work: Work, unreadable: list[tuple[str, int]]) -> tuple[int, bool]:
+    """埋め込んだ数と、モデルを読み込んだかを返す。モデルは読めたフレームが 1 枚でもあるときだけ読み込む。"""
     done = 0
+    encode = None
     # 一枚ずつ記録するので、途中で止めても次の実行は残りから始まる。
     for sha256, slot, frame in each_frame(data_dir, open_video, work, unreadable):
+        if encode is None:
+            encode = load_encoder()
         (vector,) = encode([frame])
         try:
             conn.execute(
@@ -123,13 +127,17 @@ def embed_frames(conn: psycopg.Connection, data_dir: Path, open_video: VideoOpen
             # 計算の途中で、その動画を持つツイートが削除された。
             continue
         done += 1
-    return done
+    return done, encode is not None
 
 
-def tag_frames(conn: psycopg.Connection, data_dir: Path, open_video: VideoOpener, predict, model: str,
-               work: Work, unreadable: list[tuple[str, int]]) -> int:
+def tag_frames(conn: psycopg.Connection, data_dir: Path, open_video: VideoOpener, load_predictor: Callable[[], Callable],
+               model: str, work: Work, unreadable: list[tuple[str, int]]) -> tuple[int, bool]:
+    """タグを付けた数と、タガーを読み込んだかを返す。"""
     done = 0
+    predict = None
     for sha256, slot, frame in each_frame(data_dir, open_video, work, unreadable):
+        if predict is None:
+            predict = load_predictor()
         tags = predict(frame)
         try:
             with conn.transaction():
@@ -145,7 +153,7 @@ def tag_frames(conn: psycopg.Connection, data_dir: Path, open_video: VideoOpener
         except psycopg.errors.ForeignKeyViolation:
             continue
         done += 1
-    return done
+    return done, predict is not None
 
 
 def run_frames(conn: psycopg.Connection, data_dir: Path, open_video: VideoOpener,
@@ -162,13 +170,13 @@ def run_frames(conn: psycopg.Connection, data_dir: Path, open_video: VideoOpener
     unreadable: list[tuple[str, int]] = []
     for step in steps:
         if work := pending(conn, step, embedded_frames(conn, model_label)):
-            encode = load_encoder()
-            embedded += embed_frames(conn, data_dir, open_video, encode, model_label, work, unreadable)
-            encode = None
-            release()
+            done, loaded = embed_frames(conn, data_dir, open_video, load_encoder, model_label, work, unreadable)
+            embedded += done
+            if loaded:
+                release()
         if work := pending(conn, step, tagged_frames(conn, tagger_label)):
-            predict = load_predictor()
-            tagged += tag_frames(conn, data_dir, open_video, predict, tagger_label, work, unreadable)
-            predict = None
-            release()
+            done, loaded = tag_frames(conn, data_dir, open_video, load_predictor, tagger_label, work, unreadable)
+            tagged += done
+            if loaded:
+                release()
     return embedded, tagged, unreadable

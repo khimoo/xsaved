@@ -438,3 +438,13 @@ def test_retry_stops_on_changed_media(conn, data_dir, write_meta, write_media, g
     assert cli.main(["retry"]) == 1
     assert "rsync" in capsys.readouterr().err
     assert conn.execute("SELECT size FROM media").fetchall() == [(5,)]
+
+
+def test_empty_new_media_stops_ingest_until_accepted(conn, data_dir, write_meta, write_media, capsys):
+    write_meta("likes", L, count=1)
+    write_media(L, 1, b"")
+    assert cli.main(["ingest"]) == 1
+    assert f"{L}_1.jpg: 0 bytes, not registered yet" in capsys.readouterr().err
+    assert conn.execute("SELECT count(*) FROM tweets").fetchone() == (0,)
+    assert cli.main(["ingest", "--accept-changed"]) == 0
+    assert conn.execute("SELECT size FROM media").fetchall() == [(0,)]

@@ -83,6 +83,16 @@ def test_frames_are_computed_coarse_step_first_and_newest_video_first(conn, data
     assert loaded == ["qwen", "release", "pixai", "release"]
 
 
+def test_only_unreadable_frames_left_loads_no_model(conn, data_dir, write_meta, write_media, monkeypatch):
+    setup(conn, data_dir, write_meta, write_media)
+    run(conn, data_dir, steps=(8,))
+    monkeypatch.setattr(FakeVideo, "frame", lambda self, seconds: None)
+    (embedded, tagged, unreadable), loaded = run(conn, data_dir, steps=(8, 4))
+    assert (embedded, tagged) == (0, 0)
+    assert len(unreadable) == 6
+    assert loaded == []
+
+
 def test_unreadable_frames_are_reported_and_retried(conn, data_dir, write_meta, write_media):
     setup(conn, data_dir, write_meta, write_media)
 

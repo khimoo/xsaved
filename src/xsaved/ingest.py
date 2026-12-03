@@ -190,9 +190,15 @@ def _check_media(media_dir: Path, files, stored) -> None:
             if current is None:
                 changed[name] = "missing"
             elif current[0] != name:
-                changed[name] = f"found {current[0]} ({current[1]} bytes), registered {size} bytes"
+                changed[name] = f"found {current[0]} ({current[1]} bytes) instead; remove it after restoring"
             elif current[1] != size:
                 changed[name] = f"{current[1]} bytes, registered {size} bytes"
+    # gallery-dl は書き終えたファイルだけを .part から改名するので、長さ 0 のファイルは電源断などで壊れたもの。
+    # 写しは --ignore-existing で送るので、壊れる前のファイルが残っている。
+    for tweet_id, present in files.items():
+        for num, (name, size, _) in present.items():
+            if size == 0 and num not in stored.get(tweet_id, {}):
+                changed[name] = "0 bytes, not registered yet"
     if changed:
         names = sorted(changed)
         directory = shlex.quote(f"{media_dir}/")
