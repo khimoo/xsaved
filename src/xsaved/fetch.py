@@ -1,6 +1,5 @@
 import json
 import os
-import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -21,7 +20,7 @@ TIMELINES = {"likes": ("likes", "likejs"), "bookmarks": ("bookmarks",)}
 STOPPED_AFTER = 20
 
 
-def write_config(path: Path, data_dir: Path, source: str, skip) -> None:
+def write_config(path: Path, data_dir: Path, source: str | None, meta_dir: Path, skip) -> None:
     config = {
         "extractor": {
             "skip": skip,
@@ -33,7 +32,7 @@ def write_config(path: Path, data_dir: Path, source: str, skip) -> None:
                     "name": "metadata",
                     # post はツイートごとに一度発生するので、メディアのない本文だけのツイートも書き出される。
                     "event": "post",
-                    "base-directory": str(data_dir / "meta" / source),
+                    "base-directory": str(meta_dir),
                     "directory": [],
                     "filename": "{tweet_id}_{quote_id}.json",
                 }],
@@ -51,11 +50,13 @@ def write_config(path: Path, data_dir: Path, source: str, skip) -> None:
     path.write_text(json.dumps(config), encoding="utf-8")
 
 
-def run_gallery_dl(data_dir: Path, source: str, urls: list[str], skip=True) -> int:
+def run_gallery_dl(data_dir: Path, source: str | None, urls: list[str], skip=True) -> int:
+    """source が None なら、メタデータを一時ディレクトリに書き出して捨てる。"""
     (data_dir / "media").mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="xsaved-") as tmp:
         config = Path(tmp) / "config.json"
-        write_config(config, data_dir, source, skip)
+        meta_dir = data_dir / "meta" / source if source else Path(tmp) / "meta"
+        write_config(config, data_dir, source, meta_dir, skip)
         inputs = Path(tmp) / "urls.txt"
         inputs.write_text("".join(f"{url}\n" for url in urls), encoding="utf-8")
         command = [
@@ -232,9 +233,8 @@ def fetch_missing_media(conn: psycopg.Connection, data_dir: Path) -> list[int]:
     run_id = db.start_run(conn, "fetch-media")
     tweet_ids = incomplete_media(conn)
     if tweet_ids:
-        _fetch_and_publish(conn, run_id, data_dir, "retry-media", [f"https://x.com/i/status/{t}" for t in tweet_ids])
-        # 所属と本文は DB にあり、このとき書き出されたメタデータを読む処理はない（ingest は SOURCES の
-        # ディレクトリだけを読む）ので、残さずに消す。
-        shutil.rmtree(data_dir / "meta" / "retry-media", ignore_errors=True)
+        # 所属と本文は DB にあり、このとき書き出されたメタデータを読む処理はないので、データディレクトリに
+        # 書かない。書くと XSAVED_PUBLISH で写しに送られ、delete で消されずに残る。
+        _fetch_and_publish(conn, run_id, data_dir, None, [f"https://x.com/i/status/{t}" for t in tweet_ids])
     db.finish_run(conn, run_id)
     return tweet_ids

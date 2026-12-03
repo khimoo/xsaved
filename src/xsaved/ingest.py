@@ -190,7 +190,12 @@ def _check_media(media_dir: Path, files, stored) -> None:
             if current is None:
                 changed[name] = "missing"
             elif current[0] != name:
-                changed[name] = f"found {current[0]} ({current[1]} bytes) instead; remove it after restoring"
+                # 写しから戻したファイルと、名前の変わったファイルが同じ番号で並ぶと、scan_media はどちらか
+                # 一方しか返さない。登録した名前のファイルが元の大きさで戻っていれば、変わっていないとみなす。
+                restored = media_dir / name
+                if restored.is_file() and restored.stat().st_size == size:
+                    continue
+                changed[name] = f"found {current[0]} ({current[1]} bytes) instead"
             elif current[1] != size:
                 changed[name] = f"{current[1]} bytes, registered {size} bytes"
     # gallery-dl は書き終えたファイルだけを .part から改名するので、長さ 0 のファイルは電源断などで壊れたもの。

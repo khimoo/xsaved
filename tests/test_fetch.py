@@ -301,15 +301,23 @@ def test_retry_requests_unavailable_likes_and_reply_parents_again(conn, data_dir
     assert conn.execute("SELECT search_text FROM tweets WHERE id = %s", (L,)).fetchone() == ("返信\n返信先",)
 
 
-def test_retry_downloads_missing_media_without_keeping_its_metadata(conn, data_dir, write_meta, gallery_dl):
-
+def test_retry_downloads_missing_media_without_keeping_its_metadata(
+    conn, data_dir, write_meta, gallery_dl, tmp_path, monkeypatch
+):
     write_meta("bookmarks", L, count=1)
     ingest(conn, data_dir)
     calls = gallery_dl({status_url(L): {"returncode": 0, "tweets": [{"tweet_id": L, "count": 1, "media": "photo"}]}})
+    published = tmp_path / "published.txt"
+    monkeypatch.setenv("XSAVED_PUBLISH", shlex.join([
+        sys.executable, "-c",
+        "import os, pathlib; root = pathlib.Path(os.environ['XSAVED_DATA_DIR']);"
+        f" open({str(published)!r}, 'a').write(''.join(str(p.relative_to(root)) + chr(10) for p in root.rglob('*.json')))",
+    ]))
     assert cli.main(["retry"]) == 0
     assert [call["urls"] for call in calls()] == [[status_url(L)]]
     assert conn.execute("SELECT num, path FROM media WHERE tweet_id = %s", (L,)).fetchall() == [(1, f"{L}_1.jpg")]
     assert not (data_dir / "meta" / "retry-media").exists()
+    assert set(published.read_text().split()) == {f"meta/bookmarks/{L}_0.json"}
     assert cli.main(["retry"]) == 0
     assert len(calls()) == 1
 
@@ -448,3 +456,15 @@ def test_empty_new_media_stops_ingest_until_accepted(conn, data_dir, write_meta,
     assert conn.execute("SELECT count(*) FROM tweets").fetchone() == (0,)
     assert cli.main(["ingest", "--accept-changed"]) == 0
     assert conn.execute("SELECT size FROM media").fetchall() == [(0,)]
+
+
+def test_media_restored_next_to_a_renamed_copy_passes_the_check(conn, data_dir, write_meta, write_media):
+    write_meta("likes", L, count=1)
+    image = write_media(L, 1, b"image")
+    assert cli.main(["ingest"]) == 0
+    before = conn.execute("SELECT xmin::text, * FROM media").fetchall()
+    image.rename(image.with_suffix(".png"))
+    assert cli.main(["ingest"]) == 1
+    image.write_bytes(b"image")
+    assert cli.main(["ingest"]) == 0
+    assert conn.execute("SELECT xmin::text, * FROM media").fetchall() == before
