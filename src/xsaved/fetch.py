@@ -9,6 +9,7 @@ import psycopg
 
 from . import db
 from .ingest import parse_name
+from .publish import PublishError, publish
 
 # いいね欄とブックマーク欄は新しい順に並ぶので、取得済みのツイートがこの数だけ続いたら、それより古い分は取得済みとみなして止める。
 ABORT_AFTER = 20
@@ -65,7 +66,19 @@ def run_gallery_dl(data_dir: Path, source: str, urls: list[str], skip=True) -> i
             "--download-archive", str(data_dir / "gallery-dl-archive.sqlite3"),
             "-i", str(inputs),
         ]
-        return subprocess.run(command).returncode
+        returncode = subprocess.run(command).returncode
+    # 呼び出し元は、この後で取得済みの記録を DB に書く。先に書くと、写しから復元したときに、ファイルが
+    # ないのに取り直されない。
+    publish()
+    return returncode
+
+
+def _fetch_and_publish(conn, run_id, data_dir, source, urls, skip=True) -> int:
+    try:
+        return run_gallery_dl(data_dir, source, urls, skip)
+    except PublishError as e:
+        db.finish_run(conn, run_id, error=str(e))
+        raise
 
 
 def settle(tweet_ids: list[int], fetched: set[int]) -> tuple[list[int], bool]:
@@ -87,7 +100,7 @@ def record_fetches(conn: psycopg.Connection, table: str, tweet_ids: list[int], f
 
 def fetch_timeline(conn: psycopg.Connection, data_dir: Path, source: str, url: str) -> int:
     run_id = db.start_run(conn, f"fetch-{source}")
-    returncode = run_gallery_dl(data_dir, source, [url], skip=f"abort:{ABORT_AFTER}")
+    returncode = _fetch_and_publish(conn, run_id, data_dir, source, [url], skip=f"abort:{ABORT_AFTER}")
     db.finish_run(conn, run_id, error=None if returncode == 0 else f"gallery-dl exited with {returncode}")
     return returncode
 
@@ -119,7 +132,7 @@ def fetch_quotes(conn: psycopg.Connection, data_dir: Path) -> tuple[list[int], b
     run_id = db.start_run(conn, "fetch-quotes")
     tweet_ids = quotes_to_fetch(conn, data_dir)
     if tweet_ids:
-        run_gallery_dl(data_dir, "quotes", [f"https://x.com/i/status/{t}" for t in tweet_ids])
+        _fetch_and_publish(conn, run_id, data_dir, "quotes", [f"https://x.com/i/status/{t}" for t in tweet_ids])
     # 削除済みなどで取得できない引用元があっても失敗にはしない。取れなかったものは ok=false で残し、取り直さない。
     fetched = {t for t in tweet_ids if (data_dir / "meta" / "quotes" / f"{t}_0.json").exists()}
     settled, stopped = settle(tweet_ids, fetched)
@@ -153,7 +166,7 @@ def fetch_replies(conn: psycopg.Connection, data_dir: Path) -> tuple[list[int], 
     run_id = db.start_run(conn, "fetch-replies")
     tweet_ids = replies_to_fetch(conn, data_dir)
     if tweet_ids:
-        run_gallery_dl(data_dir, "replies", [f"https://x.com/i/status/{t}" for t in tweet_ids])
+        _fetch_and_publish(conn, run_id, data_dir, "replies", [f"https://x.com/i/status/{t}" for t in tweet_ids])
     fetched = {t for t in tweet_ids if (data_dir / "meta" / "replies" / f"{t}_0.json").exists()}
     settled, stopped = settle(tweet_ids, fetched)
     record_fetches(conn, "reply_fetches", settled, fetched)
@@ -188,7 +201,7 @@ def fetch_liked_statuses(conn: psycopg.Connection, data_dir: Path, tweet_ids: li
     """like.js にあるいいねを一件ずつ取得し、取得できたかを likejs_fetches に記録する。"""
     run_id = db.start_run(conn, "fetch-likejs")
     if tweet_ids:
-        run_gallery_dl(data_dir, "likejs", [f"https://x.com/i/status/{t}" for t in tweet_ids])
+        _fetch_and_publish(conn, run_id, data_dir, "likejs", [f"https://x.com/i/status/{t}" for t in tweet_ids])
     fetched = {t for t in tweet_ids if (data_dir / "meta" / "likejs" / f"{t}_0.json").exists()}
     settled, stopped = settle(tweet_ids, fetched)
     record_fetches(conn, "likejs_fetches", settled, fetched)
@@ -219,7 +232,7 @@ def fetch_missing_media(conn: psycopg.Connection, data_dir: Path) -> list[int]:
     run_id = db.start_run(conn, "fetch-media")
     tweet_ids = incomplete_media(conn)
     if tweet_ids:
-        run_gallery_dl(data_dir, "retry-media", [f"https://x.com/i/status/{t}" for t in tweet_ids])
+        _fetch_and_publish(conn, run_id, data_dir, "retry-media", [f"https://x.com/i/status/{t}" for t in tweet_ids])
         # 所属と本文は DB にあり、このとき書き出されたメタデータを読む処理はない（ingest は SOURCES の
         # ディレクトリだけを読む）ので、残さずに消す。
         shutil.rmtree(data_dir / "meta" / "retry-media", ignore_errors=True)

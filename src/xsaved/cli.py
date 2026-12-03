@@ -18,6 +18,7 @@ from .fetch import (
     unavailable_likes,
 )
 from .ingest import ingest
+from .publish import PublishError, publish
 from .search import SEARCH_MODES, SIMILAR_MODES, describe, search, similar
 from .status import status_lines
 
@@ -29,9 +30,13 @@ def env(name: str) -> str:
     return value
 
 
-def run_ingest(conn, data_dir: Path) -> bool:
+def run_ingest(conn, data_dir: Path, accept_changed: bool = False) -> bool:
     try:
-        ingest(conn, data_dir)
+        publish()
+        ingest(conn, data_dir, accept_changed=accept_changed)
+    except PublishError as e:
+        print(f"publish failed: {e}", file=sys.stderr)
+        return False
     except Exception as e:
         print(f"ingest failed: {e}", file=sys.stderr)
         return False
@@ -132,7 +137,9 @@ def main(argv: list[str] | None = None) -> int:
     likejs_parser = targets.add_parser("likejs", help="liked tweets listed in like.js of the X archive")
     likejs_parser.add_argument("paths", nargs="+", type=Path)
     likejs_parser.add_argument("--limit", type=int, help="request at most this many tweets")
-    commands.add_parser("ingest", help="register gallery-dl metadata and media in the database")
+    ingest_parser = commands.add_parser("ingest", help="register gallery-dl metadata and media in the database")
+    ingest_parser.add_argument("--accept-changed", action="store_true",
+                               help="update or remove media records to match local files")
     commands.add_parser("retry", help="fetch unavailable likes, replied-to and quoted tweets and missing media again")
     commands.add_parser("sync", help="fetch likes and bookmarks, ingest, fetch replies and quotes and ingest again")
     delete_parser = commands.add_parser("delete", help="delete saved tweets from the database and disk")
@@ -164,6 +171,14 @@ def main(argv: list[str] | None = None) -> int:
         target.add_argument("--source", choices=("all", "likes", "bookmarks"), default="all")
     args = parser.parse_args(argv)
 
+    try:
+        return _run_command(args)
+    except PublishError as e:
+        print(f"publish failed: {e}", file=sys.stderr)
+        return 1
+
+
+def _run_command(args: argparse.Namespace) -> int:
     with db.connect() as conn:
         if args.command == "migrate":
             db.migrate(conn)
@@ -203,7 +218,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"requested {len(requested)}, not available {len(missing)}")
             return 1 if report_stop(stopped) else 0
         if args.command == "ingest":
-            return 0 if run_ingest(conn, data_dir) else 1
+            return 0 if run_ingest(conn, data_dir, accept_changed=args.accept_changed) else 1
         if args.command == "sync":
             return sync(conn, data_dir)
         if args.command == "retry":
@@ -211,16 +226,20 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "ocr":
             from .ocr import rapidocr_reader, run_ocr
 
-            print(f"read {run_ocr(conn, data_dir, rapidocr_reader(), limit=args.limit)} images")
+            print(f"read {run_ocr(conn, data_dir, rapidocr_reader, limit=args.limit)} images")
             return 0
         if args.command == "tag":
-            from .embed import gpu_lock
+            from .embed import lazy_gpu_lock
             from .tagger import pixai_predictor, run_tagging
 
             # 名前の取得は tag-names に分ける。このプロセスで続けると、ロックを放したあとも PyTorch が VRAM を
             # 確保したままになり、ロックを取った検索のサーバーがモデルを読み込めない。
-            with gpu_lock(os.environ.get("XSAVED_GPU_LOCK")):
-                print(f"tagged {run_tagging(conn, data_dir, pixai_predictor(), limit=args.limit)} images")
+            with lazy_gpu_lock(os.environ.get("XSAVED_GPU_LOCK")) as acquire:
+                def load_predictor():
+                    acquire()
+                    return pixai_predictor()
+
+                print(f"tagged {run_tagging(conn, data_dir, load_predictor, limit=args.limit)} images")
             return 0
         if args.command == "tag-names":
             from .tagger import fetch_tag_names
@@ -229,18 +248,23 @@ def main(argv: list[str] | None = None) -> int:
             print(f"fetched names for {saved} tags, {failed} failed")
             return 1 if failed else 0
         if args.command == "frames":
-            from .embed import QWEN, free_gpu, gpu_lock, label, load_qwen, shrink
+            from .embed import QWEN, free_gpu, label, lazy_gpu_lock, load_qwen, shrink
             from .frames import OpenCvVideo, run_frames
             from .tagger import label as tagger_label
             from .tagger import pixai_predictor
 
-            def load_encoder():
-                model = load_qwen()
-                return lambda frames: model.encode([shrink(frame) for frame in frames])
+            with lazy_gpu_lock(os.environ.get("XSAVED_GPU_LOCK")) as acquire:
+                def load_encoder():
+                    acquire()
+                    model = load_qwen()
+                    return lambda frames: model.encode([shrink(frame) for frame in frames])
 
-            with gpu_lock(os.environ.get("XSAVED_GPU_LOCK")):
+                def load_frame_predictor():
+                    acquire()
+                    return pixai_predictor()
+
                 embedded, tagged, unreadable = run_frames(
-                    conn, data_dir, OpenCvVideo, load_encoder, pixai_predictor,
+                    conn, data_dir, OpenCvVideo, load_encoder, load_frame_predictor,
                     model_label=label(QWEN), tagger_label=tagger_label(), release=free_gpu)
             print(f"embedded {embedded} frames, tagged {tagged} frames")
             if unreadable:
@@ -248,13 +272,13 @@ def main(argv: list[str] | None = None) -> int:
                       + " ".join(f"{sha256[:12]}#{slot}" for sha256, slot in unreadable), file=sys.stderr)
             return 0
         if args.command == "embed":
-            from .embed import gpu_lock, run_embed_images, run_embed_text
+            from .embed import lazy_gpu_lock, run_embed_images, run_embed_text
 
-            with gpu_lock(os.environ.get("XSAVED_GPU_LOCK")):
+            with lazy_gpu_lock(os.environ.get("XSAVED_GPU_LOCK")) as acquire:
                 if args.target == "images":
-                    print(f"embedded {run_embed_images(conn, data_dir)} images")
+                    print(f"embedded {run_embed_images(conn, data_dir, acquire=acquire)} images")
                     return 0
-                (ruri_done, ruri_failed), (qwen_done, qwen_failed) = run_embed_text(conn)
+                (ruri_done, ruri_failed), (qwen_done, qwen_failed) = run_embed_text(conn, acquire=acquire)
             print(f"embedded {ruri_done} tweets with ruri, {qwen_done} with qwen")
             for name, failed in (("ruri", ruri_failed), ("qwen", qwen_failed)):
                 if failed:

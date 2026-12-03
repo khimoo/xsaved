@@ -109,7 +109,7 @@ def test_videos_that_cannot_be_read_get_no_frames(conn, data_dir, write_meta, wr
 
 def test_image_search_ranks_a_video_by_its_nearest_frame(conn, data_dir, write_meta, write_media):
     setup(conn, data_dir, write_meta, write_media)
-    embed_images(conn, data_dir, "qwen", lambda paths: [axis(2) for _ in paths])
+    embed_images(conn, data_dir, "qwen", lambda: lambda paths: [axis(2) for _ in paths])
     # NEW の 4.5 秒のフレームだけが検索語の向き（軸 1）を向く。OLD のフレームは軸 3 を向く。
     run(conn, data_dir, encode=lambda frames: [axis(1) if f == ("new", 4.5) else axis(3) for f in frames],
         steps=(8, 4))
@@ -119,7 +119,7 @@ def test_image_search_ranks_a_video_by_its_nearest_frame(conn, data_dir, write_m
 
 def test_similar_uses_the_coarsest_frames_of_a_source_video(conn, data_dir, write_meta, write_media):
     setup(conn, data_dir, write_meta, write_media)
-    embed_images(conn, data_dir, "qwen", lambda paths: [axis(5) for _ in paths])
+    embed_images(conn, data_dir, "qwen", lambda: lambda paths: [axis(5) for _ in paths])
 
     def encode(frames):
         # NEW の 4.5 秒（4 個おきの段階）のフレームだけが画像と同じ向きを向き、NEW の残りは軸 6 を向く。

@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import shlex
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,6 +19,10 @@ LIKED_SOURCES = ("likes", "likejs")
 
 
 class IngestError(Exception):
+    pass
+
+
+class MediaChanged(IngestError):
     pass
 
 
@@ -59,17 +64,20 @@ def read_metadata(data_dir: Path) -> list[Occurrence]:
     return occurrences
 
 
-def upsert_tweet(conn: psycopg.Connection, meta: dict, liked: bool, bookmarked: bool = False) -> None:
-    conn.execute(
-        "INSERT INTO tweets (id, liked, bookmarked, metadata, media_count) VALUES (%s, %s, %s, %s, %s)"
-        " ON CONFLICT (id) DO UPDATE SET metadata = EXCLUDED.metadata,"
-        " media_count = EXCLUDED.media_count, liked = tweets.liked OR EXCLUDED.liked,"
-        " bookmarked = tweets.bookmarked OR EXCLUDED.bookmarked",
-        (meta["tweet_id"], liked, bookmarked, Jsonb(meta), int(meta.get("count") or 0)),
-    )
+def metadata_sha256(meta: dict) -> str:
+    return hashlib.sha256(json.dumps(meta, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
 
 def register_tweets(conn: psycopg.Connection, occurrences: list[Occurrence]) -> None:
+    stored_tweets = {
+        tweet_id: (digest, liked, bookmarked)
+        for tweet_id, digest, liked, bookmarked in conn.execute(
+            "SELECT id, metadata_sha256, liked, bookmarked FROM tweets")
+    }
+    stored_quotes = dict(conn.execute("SELECT quoting_id, quoted_id FROM quotes").fetchall())
+    stored_replies = dict(conn.execute("SELECT replying_id, replied_id FROM replies").fetchall())
+    existing = set(stored_tweets)
+
     latest: dict[int, Occurrence] = {}
     for occurrence in occurrences:
         current = latest.get(occurrence.tweet_id)
@@ -78,8 +86,22 @@ def register_tweets(conn: psycopg.Connection, occurrences: list[Occurrence]) -> 
 
     liked_ids = {o.tweet_id for o in occurrences if o.source in LIKED_SOURCES and o.quote_id == 0}
     bookmarked_ids = {o.tweet_id for o in occurrences if o.source == "bookmarks" and o.quote_id == 0}
+    tweets = []
+
+    def collect_tweet(tweet_id: int) -> None:
+        meta = latest[tweet_id].meta
+        digest = metadata_sha256(meta)
+        previous = stored_tweets.get(tweet_id)
+        liked = tweet_id in liked_ids or (previous is not None and previous[1])
+        bookmarked = tweet_id in bookmarked_ids or (previous is not None and previous[2])
+        state = (digest, liked, bookmarked)
+        if state != previous:
+            tweets.append((tweet_id, liked, bookmarked, Jsonb(meta), int(meta.get("count") or 0), digest))
+            stored_tweets[tweet_id] = state
+        existing.add(tweet_id)
+
     for tweet_id in sorted(liked_ids | bookmarked_ids):
-        upsert_tweet(conn, latest[tweet_id].meta, liked=tweet_id in liked_ids, bookmarked=tweet_id in bookmarked_ids)
+        collect_tweet(tweet_id)
 
     # 同じツイートの引用先が別の ID で現れたら、新しいファイルの関係が残るように古い順に処理する。
     relations = {}
@@ -87,10 +109,11 @@ def register_tweets(conn: psycopg.Connection, occurrences: list[Occurrence]) -> 
         if occurrence.quote_id and occurrence.quote_id != occurrence.tweet_id:
             relations[(occurrence.quote_id, occurrence.tweet_id)] = occurrence.mtime
     pending = sorted(relations, key=relations.get)
-    existing = {tweet_id for (tweet_id,) in conn.execute("SELECT id FROM tweets")}
     # 返信先はファイル名ではなく、返信する側のメタデータの reply_id でわかる。
     reply_of = {tweet_id: int(o.meta.get("reply_id") or 0) for tweet_id, o in latest.items()}
     linked: set[int] = set()
+    quotes = {}
+    replies = {}
     # 保存したツイートから辿れないツイートを登録しないよう、登録済みのツイートから引用元と返信先へ向かって
     # 繰り返し登録する。返信先が引用しているツイートも、返信先を登録したあとの周回で登録される。
     while True:
@@ -99,24 +122,37 @@ def register_tweets(conn: psycopg.Connection, occurrences: list[Occurrence]) -> 
         if not ready and not answered:
             break
         for parent, child in ready:
-            upsert_tweet(conn, latest[child].meta, liked=False)
-            conn.execute(
-                "INSERT INTO quotes (quoting_id, quoted_id) VALUES (%s, %s)"
-                " ON CONFLICT (quoting_id) DO UPDATE SET quoted_id = EXCLUDED.quoted_id",
-                (parent, child),
-            )
-            existing.add(child)
+            collect_tweet(child)
+            quotes[parent] = child
         for child, parent in answered:
-            upsert_tweet(conn, latest[parent].meta, liked=False)
-            conn.execute(
-                "INSERT INTO replies (replying_id, replied_id) VALUES (%s, %s)"
-                " ON CONFLICT (replying_id) DO UPDATE SET replied_id = EXCLUDED.replied_id",
-                (child, parent),
-            )
-            existing.add(parent)
+            collect_tweet(parent)
+            replies[child] = parent
             linked.add(child)
         done = set(ready)
         pending = [relation for relation in pending if relation not in done]
+
+    quote_rows = [(parent, child) for parent, child in quotes.items() if stored_quotes.get(parent) != child]
+    reply_rows = [(child, parent) for child, parent in replies.items() if stored_replies.get(child) != parent]
+    if tweets or quote_rows or reply_rows:
+        with conn.pipeline(), conn.cursor() as cursor:
+            cursor.executemany(
+                "INSERT INTO tweets (id, liked, bookmarked, metadata, media_count, metadata_sha256)"
+                " VALUES (%s, %s, %s, %s, %s, %s)"
+                " ON CONFLICT (id) DO UPDATE SET metadata = EXCLUDED.metadata,"
+                " media_count = EXCLUDED.media_count, metadata_sha256 = EXCLUDED.metadata_sha256,"
+                " liked = tweets.liked OR EXCLUDED.liked, bookmarked = tweets.bookmarked OR EXCLUDED.bookmarked",
+                tweets,
+            )
+            cursor.executemany(
+                "INSERT INTO quotes (quoting_id, quoted_id) VALUES (%s, %s)"
+                " ON CONFLICT (quoting_id) DO UPDATE SET quoted_id = EXCLUDED.quoted_id",
+                quote_rows,
+            )
+            cursor.executemany(
+                "INSERT INTO replies (replying_id, replied_id) VALUES (%s, %s)"
+                " ON CONFLICT (replying_id) DO UPDATE SET replied_id = EXCLUDED.replied_id",
+                reply_rows,
+            )
 
 
 def scan_media(media_dir: Path) -> dict[int, dict[int, tuple[str, int, str]]]:
@@ -146,26 +182,56 @@ def sha256_of(path: Path) -> str:
     return digest.hexdigest()
 
 
-def sync_media(conn: psycopg.Connection, data_dir: Path) -> None:
-    media_dir = data_dir / "media"
-    files = scan_media(media_dir)
-    rows: dict[int, dict[int, tuple[str, int]]] = {}
-    for tweet_id, num, path, size in conn.execute("SELECT tweet_id, num, path, size FROM media"):
-        rows.setdefault(tweet_id, {})[num] = (path, size)
+def _check_media(media_dir: Path, files, stored) -> None:
+    changed = {}
+    for tweet_id, rows in stored.items():
+        for num, (name, size) in rows.items():
+            current = files.get(tweet_id, {}).get(num)
+            if current is None:
+                changed[name] = "missing"
+            elif current[0] != name:
+                changed[name] = f"found {current[0]} ({current[1]} bytes), registered {size} bytes"
+            elif current[1] != size:
+                changed[name] = f"{current[1]} bytes, registered {size} bytes"
+    if changed:
+        names = sorted(changed)
+        directory = shlex.quote(f"{media_dir}/")
+        raise MediaChanged("\n".join([
+            f"{len(names)} registered media files are missing or changed in {media_dir}:",
+            *(f"  {name}: {changed[name]}" for name in names),
+            "restore them from the copy on the server, for example:",
+            f"  rsync -av --files-from=- <server>:{directory} {directory} <<'EOF'",
+            *names,
+            "EOF",
+            "or run `xsaved ingest --accept-changed` to make the database follow the files on disk",
+        ]))
+
+
+def sync_media(conn: psycopg.Connection, media_dir: Path, files, rows, accept_changed: bool) -> None:
+    writes = []
+    missing = []
     for (tweet_id,) in conn.execute("SELECT id FROM tweets").fetchall():
         present = files.get(tweet_id, {})
         stored = rows.get(tweet_id, {})
         for num, (name, size, kind) in present.items():
-            if stored.get(num) == (name, size):
+            if num in stored and (not accept_changed or stored[num] == (name, size)):
                 continue
-            conn.execute(
+            writes.append((tweet_id, num, name, kind, sha256_of(media_dir / name), size))
+        if accept_changed:
+            missing.extend((tweet_id, num) for num in stored.keys() - present.keys())
+    conflict = (
+        " DO UPDATE SET path = EXCLUDED.path, kind = EXCLUDED.kind, sha256 = EXCLUDED.sha256, size = EXCLUDED.size"
+        if accept_changed else " DO NOTHING"
+    )
+    with conn.cursor() as cursor:
+        if writes:
+            cursor.executemany(
                 "INSERT INTO media (tweet_id, num, path, kind, sha256, size) VALUES (%s, %s, %s, %s, %s, %s)"
-                " ON CONFLICT (tweet_id, num) DO UPDATE SET path = EXCLUDED.path, kind = EXCLUDED.kind,"
-                " sha256 = EXCLUDED.sha256, size = EXCLUDED.size",
-                (tweet_id, num, name, kind, sha256_of(media_dir / name), size),
+                " ON CONFLICT (tweet_id, num)" + conflict,
+                writes,
             )
-        for num in stored.keys() - present.keys():
-            conn.execute("DELETE FROM media WHERE tweet_id = %s AND num = %s", (tweet_id, num))
+        if missing:
+            cursor.executemany("DELETE FROM media WHERE tweet_id = %s AND num = %s", missing)
     conn.execute(
         "INSERT INTO images (sha256) SELECT DISTINCT sha256 FROM media WHERE kind = 'photo'"
         " ON CONFLICT (sha256) DO NOTHING"
@@ -244,13 +310,20 @@ def refresh_search_text(conn: psycopg.Connection, tweet_ids=None) -> None:
         )
 
 
-def ingest(conn: psycopg.Connection, data_dir: Path) -> None:
+def ingest(conn: psycopg.Connection, data_dir: Path, accept_changed: bool = False) -> None:
+    media_dir = data_dir / "media"
     run_id = db.start_run(conn, "ingest")
     try:
+        files = scan_media(media_dir)
+        stored = {}
+        for tweet_id, num, path, size in conn.execute("SELECT tweet_id, num, path, size FROM media"):
+            stored.setdefault(tweet_id, {})[num] = (path, size)
+        if not accept_changed:
+            _check_media(media_dir, files, stored)
         occurrences = read_metadata(data_dir)
         with conn.transaction():
             register_tweets(conn, occurrences)
-            sync_media(conn, data_dir)
+            sync_media(conn, media_dir, files, stored, accept_changed)
             refresh_search_text(conn)
     except BaseException as e:
         db.finish_run(conn, run_id, error=f"{type(e).__name__}: {e}")

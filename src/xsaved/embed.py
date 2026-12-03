@@ -4,7 +4,7 @@ import hashlib
 import os
 import sys
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import psycopg
@@ -81,7 +81,7 @@ def truncate_tokens(tokenizer, inputs: dict[int, str], limit: int) -> dict[int, 
 
 
 def embed_tweets(conn: psycopg.Connection, table: str, model_label: str, inputs: dict[int, str],
-                 encode: Encoder, batch_size: int = 32) -> tuple[int, list[int]]:
+                 load_encoder: Callable[[], Encoder], batch_size: int = 32) -> tuple[int, list[int]]:
     """入力が変わったツイートを埋め込み、計算できた件数と、ベクトルが None だったツイートを返す。"""
     # 下の INSERT は入力のあるツイートしか更新しないので、入力がなくなったツイートのベクトルをここで消す。
     # 残すと、本文がなくなったツイートや連鎖から外れたツイートが、古いベクトルで検索に出続ける。
@@ -89,6 +89,9 @@ def embed_tweets(conn: psycopg.Connection, table: str, model_label: str, inputs:
     stored = dict(conn.execute(f"SELECT tweet_id, input_hash FROM {table}").fetchall())
     todo = [(t, text, input_hash(model_label, text)) for t, text in inputs.items()]
     todo = [item for item in todo if stored.get(item[0]) != item[2]]
+    if not todo:
+        return 0, []
+    encode = load_encoder()
     done = 0
     failed = []
     for start in range(0, len(todo), batch_size):
@@ -107,17 +110,21 @@ def embed_tweets(conn: psycopg.Connection, table: str, model_label: str, inputs:
     return done, failed
 
 
-def embed_images(conn: psycopg.Connection, data_dir: Path, model_label: str, encode: Encoder) -> int:
+def embed_images(conn: psycopg.Connection, data_dir: Path, model_label: str,
+                 load_encoder: Callable[[], Encoder]) -> int:
     stored = dict(conn.execute("SELECT sha256, input_hash FROM image_qwen").fetchall())
     images = conn.execute(
         "SELECT i.sha256, min(m.path) FROM images i JOIN media m USING (sha256) GROUP BY i.sha256 ORDER BY i.sha256"
     ).fetchall()
     done = 0
+    encode = None
     # 一枚ずつ記録するので、途中で止めても次の実行は残りから始まる。
     for sha256, path in images:
         digest = input_hash(model_label, sha256, str(IMAGE_SIDE))
         if stored.get(sha256) == digest:
             continue
+        if encode is None:
+            encode = load_encoder()
         (vector,) = encode([data_dir / "media" / path])
         conn.execute(
             "INSERT INTO image_qwen (sha256, embedding, model, input_hash) VALUES (%s, %s::vector, %s, %s)"
@@ -192,6 +199,22 @@ def gpu_lock(path: str | None) -> Iterator[None]:
         yield
 
 
+@contextmanager
+def lazy_gpu_lock(path: str | None) -> Iterator[Callable[[], None]]:
+    # 読み込み関数ごとに gpu_lock を取ると、ruri の後に Qwen を読む embed text は、同じファイルへの 2 回目の
+    # flock で自分の持つロックを待って止まる。
+    with ExitStack() as stack:
+        acquired = False
+
+        def acquire() -> None:
+            nonlocal acquired
+            if not acquired:
+                stack.enter_context(gpu_lock(path))
+                acquired = True
+
+        yield acquire
+
+
 class GpuBusy(RuntimeError):
     pass
 
@@ -225,6 +248,12 @@ def load_model(model: tuple[str, str], **kwargs):
     from sentence_transformers import SentenceTransformer
 
     return SentenceTransformer(model[0], revision=model[1], device=inference_device(), **kwargs)
+
+
+def load_tokenizer(model: tuple[str, str]):
+    from transformers import AutoTokenizer
+
+    return AutoTokenizer.from_pretrained(model[0], revision=model[1])
 
 
 def load_qwen():
@@ -267,26 +296,36 @@ def shrink(source):
     return image
 
 
-def run_embed_text(conn: psycopg.Connection) -> tuple[tuple[int, list[int]], tuple[int, list[int]]]:
+def run_embed_text(
+    conn: psycopg.Connection, *, acquire: Callable[[], None] = lambda: None
+) -> tuple[tuple[int, list[int]], tuple[int, list[int]]]:
     """ruri と Qwen3-VL-Embedding で本文を埋め込み、モデルごとに計算できた件数と、VRAM に収まらなかったツイートを返す。"""
-    import torch
+    def load_ruri_encoder():
+        acquire()
+        import torch
+
+        model = load_model(RURI)
+        model.max_seq_length = RURI_MAX_TOKENS
+        return length_aware(model, ((512, 32), (2048, 4)), torch.OutOfMemoryError)
+
+    def load_qwen_encoder():
+        acquire()
+        import torch
+
+        return length_aware(TextOnly(load_qwen()), ((512, 8),), torch.OutOfMemoryError)
 
     run_id = db.start_run(conn, "embed-text")
     try:
         ruri_inputs, qwen_inputs = tweet_inputs(conn)
         # 二つのモデルを同時に VRAM に載せないよう、一つずつ読み込んで解放する。
-        model = load_model(RURI)
-        model.max_seq_length = RURI_MAX_TOKENS
-        ruri_inputs = truncate_tokens(model.tokenizer, ruri_inputs, RURI_MAX_TOKENS)
-        ruri = embed_tweets(conn, "tweet_ruri", label(RURI), ruri_inputs,
-                            length_aware(model, ((512, 32), (2048, 4)), torch.OutOfMemoryError))
-        model = None
-        free_gpu()
-        model = load_qwen()
-        qwen = embed_tweets(conn, "tweet_qwen", label(QWEN), qwen_inputs,
-                            length_aware(TextOnly(model), ((512, 8),), torch.OutOfMemoryError), batch_size=8)
-        model = None
-        free_gpu()
+        if ruri_inputs:
+            ruri_inputs = truncate_tokens(load_tokenizer(RURI), ruri_inputs, RURI_MAX_TOKENS)
+        ruri = embed_tweets(conn, "tweet_ruri", label(RURI), ruri_inputs, load_ruri_encoder)
+        if any(ruri):
+            free_gpu()
+        qwen = embed_tweets(conn, "tweet_qwen", label(QWEN), qwen_inputs, load_qwen_encoder, batch_size=8)
+        if any(qwen):
+            free_gpu()
     except BaseException as e:
         db.finish_run(conn, run_id, error=f"{type(e).__name__}: {e}")
         raise
@@ -297,11 +336,15 @@ def run_embed_text(conn: psycopg.Connection) -> tuple[tuple[int, list[int]], tup
     return ruri, qwen
 
 
-def run_embed_images(conn: psycopg.Connection, data_dir: Path) -> int:
+def run_embed_images(conn: psycopg.Connection, data_dir: Path, *, acquire: Callable[[], None] = lambda: None) -> int:
+    def load_encoder():
+        acquire()
+        model = load_qwen()
+        return lambda paths: model.encode([shrink(p) for p in paths])
+
     run_id = db.start_run(conn, "embed-images")
     try:
-        model = load_qwen()
-        done = embed_images(conn, data_dir, label(QWEN), lambda paths: model.encode([shrink(p) for p in paths]))
+        done = embed_images(conn, data_dir, label(QWEN), load_encoder)
     except BaseException as e:
         db.finish_run(conn, run_id, error=f"{type(e).__name__}: {e}")
         raise

@@ -11,6 +11,8 @@ X でいいね・ブックマークしたツイートを、本文、画像、動
 - `XSAVED_X_USER`：いいね欄を取得する X のユーザー名。
 - `XSAVED_COOKIES_FROM_BROWSER`：X のログイン状態を読むブラウザ。既定は `firefox`。
 - `XSAVED_GALLERY_DL`：gallery-dl の実行ファイル。既定は PATH の `gallery-dl`。
+- `XSAVED_PUBLISH`：gallery-dl の終了直後と `ingest` の直前に、データを別ホストへ送るコマンド。コマンドは `XSAVED_DATA_DIR` を環境変数から読み、引数は受け取らない。失敗すると、取得結果の記録や取り込みに進まず、取得したファイルは手元に残る。
+- `XSAVED_UNPUBLISH`：`delete` で、写しのファイルを先に消すコマンド。標準入力で `XSAVED_DATA_DIR` からの相対パスを 1 行に 1 件受け取る。区切りは `/` で、末尾にも改行が付く。失敗すると手元のファイルと DB の行は残る。
 - `XSAVED_GPU_LOCK`：`xsaved embed`、`xsaved tag`、`xsaved frames` が排他ロックを取るファイル。設定すると、同じファイルを指すほかの実行と順番に GPU を使う。ファイルは読み取りで開くので、あらかじめ作っておく。設定しなければロックを取らない。`search` と `serve` は、モデルを読み込むときにロックを待たずに試し、取れなければモデルを使う検索をせずに失敗する。取れたら、終了するまでロックを持つ。
 
 ```
@@ -21,7 +23,7 @@ python -m xsaved fetch bookmarks       ブックマーク欄を、ブックマ�
 python -m xsaved fetch quotes          引用元を取得し直して、その先の引用を辿る
 python -m xsaved fetch replies         保存した返信の返信先を、ルートまで取得して登録する。取得できなかった返信先は記録し、`retry` まで取り直さない
 python -m xsaved fetch likejs <path>   公式アーカイブの like.js にあるいいねのうち、未登録のものを取得する。--limit で件数を区切る。取得を試したものは記録し、取得できなかったものは `retry` まで取り直さない
-python -m xsaved ingest                gallery-dl が書き出したメタデータとメディアを DB に登録する
+python -m xsaved ingest                gallery-dl が書き出したメタデータとメディアを DB に登録する。登録済みのファイルが欠けたか変わった場合は止まる。--accept-changed を付けると、手元のファイルに合わせて DB のメディア行を更新または削除する
 python -m xsaved retry                 取得できなかったいいね、返信先、引用元と、欠けたメディアを取得し直して登録する
 python -m xsaved delete <ID>...        保存ツイートを、引用元、返信先、メディア、メタデータごとローカルから削除する
 python -m xsaved status                処理が終わっていない件数と、最後の実行の結果を出す

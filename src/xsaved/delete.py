@@ -4,6 +4,7 @@ from pathlib import Path
 import psycopg
 
 from .ingest import load_chains, parse_name
+from .publish import PublishError, unpublish
 
 
 class DeleteError(Exception):
@@ -17,17 +18,22 @@ def tweets_to_delete(conn: psycopg.Connection, tweet_id: int) -> list[int]:
     return [member for member in chains.get(tweet_id, [tweet_id]) if member == tweet_id or member not in kept]
 
 
-def remove_files(data_dir: Path, tweet_id: int) -> None:
+def files_of(data_dir: Path, tweet_id: int) -> list[Path]:
+    files = []
     media_dir = data_dir / "media"
     if media_dir.is_dir():
         for path in media_dir.glob(f"{tweet_id}_*"):
             parsed = parse_name(path.name.split(".", 1)[0])
             if parsed is not None and parsed[0] == tweet_id:
-                path.unlink(missing_ok=True)
+                files.append(path)
     for path in data_dir.glob("meta/*/*.json"):
         parsed = parse_name(path.stem)
         if parsed is not None and tweet_id in parsed:
-            path.unlink(missing_ok=True)
+            files.append(path)
+    return files
+
+
+def remove_archive_entry(data_dir: Path, tweet_id: int) -> None:
     archive = data_dir / "gallery-dl-archive.sqlite3"
     if archive.is_file():
         prefix = f"twitter{tweet_id}_"
@@ -41,8 +47,15 @@ def delete(conn: psycopg.Connection, data_dir: Path, tweet_id: int) -> list[int]
         raise DeleteError(f"{tweet_id} is a quoted tweet, not a saved one; delete the tweet that quotes it")
     # DB にない ID でもファイルは消す。ファイルを消してから DB を消すので、途中で止まった削除をやり直せる。
     doomed = [tweet_id] if row is None else tweets_to_delete(conn, tweet_id)
+    files = sorted({path for doomed_id in doomed for path in files_of(data_dir, doomed_id)})
+    try:
+        unpublish([path.relative_to(data_dir).as_posix() for path in files])
+    except PublishError as e:
+        raise DeleteError(str(e)) from e
+    for path in files:
+        path.unlink(missing_ok=True)
     for doomed_id in doomed:
-        remove_files(data_dir, doomed_id)
+        remove_archive_entry(data_dir, doomed_id)
     with conn.transaction():
         conn.execute("DELETE FROM tweets WHERE id = ANY(%s)", (doomed,))
         conn.execute("DELETE FROM images i WHERE NOT EXISTS (SELECT 1 FROM media m WHERE m.sha256 = i.sha256)")

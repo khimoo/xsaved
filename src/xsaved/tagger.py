@@ -73,7 +73,7 @@ def pixai_predictor() -> Predictor:
     return predict
 
 
-def run_tagging(conn: psycopg.Connection, data_dir: Path, predict: Predictor,
+def run_tagging(conn: psycopg.Connection, data_dir: Path, load_predictor: Callable[[], Predictor],
                 model: str | None = None, limit: int | None = None) -> int:
     model = model or label()
     run_id = db.start_run(conn, "tag")
@@ -85,6 +85,8 @@ def run_tagging(conn: psycopg.Connection, data_dir: Path, predict: Predictor,
             " GROUP BY i.sha256 ORDER BY i.sha256 LIMIT %s",
             (model, limit),
         ).fetchall()
+        if images:
+            predict = load_predictor()
         # 一枚ずつ記録するので、途中で止めても次の実行は残りから始まる。
         for sha256, path in images:
             tags = predict(data_dir / "media" / path)

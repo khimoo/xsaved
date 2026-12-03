@@ -312,3 +312,98 @@ def test_retry_downloads_missing_media_without_keeping_its_metadata(conn, data_d
     assert not (data_dir / "meta" / "retry-media").exists()
     assert cli.main(["retry"]) == 0
     assert len(calls()) == 1
+
+
+@pytest.mark.parametrize("change,expected", [("truncate", [(0,)]), ("remove", []), ("rename", [(5,)])])
+def test_changed_media_stops_ingest_and_sync_until_accepted(
+    conn, data_dir, write_meta, write_media, gallery_dl, capsys, change, expected
+):
+    write_meta("likes", L, count=1)
+    image = write_media(L, 1, b"image")
+    assert cli.main(["ingest"]) == 0
+    before = conn.execute("SELECT xmin::text, * FROM media").fetchall()
+    write_meta("likes", Q)
+    if change == "truncate":
+        image.write_bytes(b"")
+    elif change == "remove":
+        image.unlink()
+    else:
+        image.rename(image.with_suffix(".png"))
+    gallery_dl({LIKES_URL: {"returncode": 0, "tweets": []}})
+
+    for command in ("ingest", "sync"):
+        assert cli.main([command]) == 1
+        err = capsys.readouterr().err
+        assert "rsync" in err
+        assert image.name in err
+        assert conn.execute("SELECT xmin::text, * FROM media").fetchall() == before
+        assert ids(conn, True) == {L}
+        ok, error = conn.execute("SELECT ok, error FROM runs WHERE kind = 'ingest' ORDER BY id DESC LIMIT 1").fetchone()
+        assert ok is False and error.startswith("MediaChanged")
+
+    assert cli.main(["ingest", "--accept-changed"]) == 0
+    assert conn.execute("SELECT size FROM media").fetchall() == expected
+    if change == "rename":
+        assert conn.execute("SELECT path FROM media").fetchone() == (image.with_suffix(".png").name,)
+    assert ids(conn, True) == {L, Q}
+
+
+@pytest.mark.parametrize("command", ["ingest", "fetch", "sync"])
+def test_publish_failure_prevents_registration(conn, data_dir, write_meta, gallery_dl, tmp_path, monkeypatch,
+                                               capsys, command):
+    import shlex
+
+    monkeypatch.setenv("XSAVED_PUBLISH", shlex.join([sys.executable, "-c", "raise SystemExit(7)"]))
+    gallery_dl({
+        LIKES_URL: {"returncode": 0, "tweets": [{"tweet_id": L}]},
+        status_url(Q): {"returncode": 0, "tweets": [{"tweet_id": Q}]},
+    })
+    write_meta("likes", L)
+    args = ["fetch", "likejs", str(write_likejs(tmp_path / "like.js", [Q]))] if command == "fetch" else [command]
+
+    assert cli.main(args) == 1
+    assert "publish failed: XSAVED_PUBLISH exited with 7" in capsys.readouterr().err
+    assert conn.execute("SELECT id FROM tweets").fetchall() == []
+    assert conn.execute("SELECT tweet_id FROM likejs_fetches").fetchall() == []
+    if command == "fetch":
+        assert conn.execute(
+            "SELECT ok, error FROM runs WHERE kind = 'fetch-likejs' ORDER BY id DESC LIMIT 1"
+        ).fetchone() == (False, "XSAVED_PUBLISH exited with 7")
+
+
+def test_sync_publishes_downloads_before_fetch_records_and_ingest(
+    conn, data_dir, gallery_dl, tmp_path, monkeypatch
+):
+    import shlex
+
+    calls = gallery_dl({
+        LIKES_URL: {"returncode": 0, "tweets": [{"tweet_id": L}, {"tweet_id": Q, "quote_id": L}]},
+        status_url(Q): {"returncode": 0, "tweets": [{"tweet_id": Q}]},
+    })
+    script = tmp_path / "publisher.py"
+    script.write_text(
+        "import json, os\n"
+        "from pathlib import Path\n"
+        "import psycopg\n"
+        "root = Path(os.environ['XSAVED_DATA_DIR'])\n"
+        "with psycopg.connect(os.environ['XSAVED_DATABASE_URL']) as conn:\n"
+        "    tweets = conn.execute('SELECT id FROM tweets ORDER BY id').fetchall()\n"
+        "    fetches = conn.execute('SELECT tweet_id FROM quote_fetches').fetchall()\n"
+        "with open(os.environ['FAKE_GDL_LOG'], 'a') as log:\n"
+        "    log.write(json.dumps({'meta': sorted(p.name for p in root.glob('meta/*/*.json')),"
+        " 'tweets': tweets, 'fetches': fetches}) + '\\n')\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("XSAVED_PUBLISH", shlex.join([sys.executable, str(script)]))
+
+    assert cli.main(["sync"]) == 0
+    events = calls()
+    assert [e.get("urls", "publish") for e in events] == [
+        [LIKES_URL], "publish", [BOOKMARKS_URL], "publish", "publish", [status_url(Q)], "publish", "publish",
+    ]
+    for i in (1, 3, 4):
+        assert f"{L}_0.json" in events[i]["meta"]
+        assert events[i]["tweets"] == []
+    assert f"{Q}_0.json" in events[6]["meta"]
+    assert events[6]["fetches"] == []
+    assert events[7]["fetches"] == [[Q]]

@@ -1,5 +1,7 @@
 import sqlite3
 
+import pytest
+
 from xsaved import cli
 from xsaved.ingest import ingest
 
@@ -109,3 +111,46 @@ def test_delete_dual_membership_removes_entire_local_tweet(conn, data_dir, write
     assert list((data_dir / "meta").glob("*/*.json")) == []
     ingest(conn, data_dir)
     assert ids(conn) == set()
+
+
+@pytest.mark.parametrize("exit_code", [0, 9])
+def test_delete_unpublishes_relative_paths_before_removing_local_data(
+    conn, data_dir, write_meta, write_media, monkeypatch, tmp_path, capsys, exit_code
+):
+    import shlex
+    import sys
+
+    meta = write_meta("likes", L, count=1)
+    image = write_media(L, 1, b"image")
+    make_archive(data_dir, L)
+    ingest(conn, data_dir)
+    received = tmp_path / "received"
+    script = tmp_path / "unpublisher.py"
+    script.write_text(
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        "import psycopg\n"
+        "root = Path(os.environ['XSAVED_DATA_DIR'])\n"
+        "paths = sys.stdin.read()\n"
+        "assert all((root / path).is_file() for path in paths.splitlines())\n"
+        "with psycopg.connect(os.environ['XSAVED_DATABASE_URL']) as conn:\n"
+        "    assert conn.execute('SELECT count(*) FROM tweets').fetchone() == (1,)\n"
+        "Path(sys.argv[1]).write_text(paths)\n"
+        "raise SystemExit(int(sys.argv[2]))\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("XSAVED_UNPUBLISH", shlex.join([sys.executable, str(script), str(received), str(exit_code)]))
+
+    assert cli.main(["delete", str(L)]) == int(exit_code != 0)
+    paths = received.read_text(encoding="utf-8")
+    assert paths.endswith("\n")
+    assert sorted(paths.splitlines()) == [f"media/{L}_1.jpg", f"meta/likes/{L}_0.json"]
+    if exit_code:
+        assert "XSAVED_UNPUBLISH" in capsys.readouterr().err
+        assert ids(conn) == {L}
+        assert image.is_file() and meta.is_file()
+        assert archive_entries(data_dir) == {f"twitter{L}_0_1"}
+    else:
+        assert ids(conn) == set()
+        assert not image.exists() and not meta.exists()
+        assert archive_entries(data_dir) == set()

@@ -47,10 +47,10 @@ def embed_all(conn, data_dir):
     # 入力の順は決まっていないので、入力の文字列からツイートを引いて軸を決める。
     ruri_vectors = {text: axis(order[t], 768) for t, text in ruri.items()}
     qwen_vectors = {text: axis(order[t], 2048) for t, text in qwen.items()}
-    embed_tweets(conn, "tweet_ruri", "ruri", ruri, lambda texts: [ruri_vectors[t] for t in texts])
-    embed_tweets(conn, "tweet_qwen", "qwen", qwen, lambda texts: [qwen_vectors[t] for t in texts])
+    embed_tweets(conn, "tweet_ruri", "ruri", ruri, lambda: lambda texts: [ruri_vectors[t] for t in texts])
+    embed_tweets(conn, "tweet_qwen", "qwen", qwen, lambda: lambda texts: [qwen_vectors[t] for t in texts])
     images = {"cat": axis(10, 2048), "tool": axis(11, 2048)}
-    embed_images(conn, data_dir, "qwen", lambda paths: [images[p.read_bytes().decode()] for p in paths])
+    embed_images(conn, data_dir, "qwen", lambda: lambda paths: [images[p.read_bytes().decode()] for p in paths])
 
 
 def test_ocr_reads_each_image_once_and_updates_search_text(conn, data_dir, write_meta, write_media):
@@ -61,8 +61,8 @@ def test_ocr_reads_each_image_once_and_updates_search_text(conn, data_dir, write
         read.append(path.name)
         return f"OCR:{path.read_bytes().decode()}"
 
-    assert run_ocr(conn, data_dir, reader, engine="fake") == 2
-    assert run_ocr(conn, data_dir, reader, engine="fake") == 0
+    assert run_ocr(conn, data_dir, lambda: reader, engine="fake") == 2
+    assert run_ocr(conn, data_dir, lambda: reader, engine="fake") == 0
     assert sorted(read) == [f"{L}_1.jpg", f"{Q}_1.jpg"]
     texts = dict(conn.execute("SELECT id, search_text FROM tweets").fetchall())
     assert texts[M] == "これ便利\n便利な道具\nOCR:tool\n@author Author\n@author Author"
@@ -78,14 +78,14 @@ def test_embeddings_are_recomputed_only_when_input_changes(conn, data_dir, write
 
     ruri, _ = tweet_inputs(conn)
     # 引用元 Q も、いいねしたツイートと別に自分のベクトルを持つ。
-    assert embed_tweets(conn, "tweet_ruri", "ruri", ruri, encode) == (4, [])
-    assert embed_tweets(conn, "tweet_ruri", "ruri", ruri, encode) == (0, [])
+    assert embed_tweets(conn, "tweet_ruri", "ruri", ruri, lambda: encode) == (4, [])
+    assert embed_tweets(conn, "tweet_ruri", "ruri", ruri, lambda: encode) == (0, [])
     assert all(text.startswith(RURI_DOCUMENT_PREFIX) for text in encoded)
 
-    run_ocr(conn, data_dir, lambda path: "読めた文字", engine="fake")
+    run_ocr(conn, data_dir, lambda: lambda path: "読めた文字", engine="fake")
     ruri, qwen = tweet_inputs(conn)
     # 画像を持つ L と Q だけ入力が変わる。
-    assert embed_tweets(conn, "tweet_ruri", "ruri", ruri, encode) == (2, [])
+    assert embed_tweets(conn, "tweet_ruri", "ruri", ruri, lambda: encode) == (2, [])
     assert qwen[Q] == "便利な道具\n読めた文字"
     assert qwen[M] == "これ便利"
 
@@ -97,8 +97,8 @@ def test_tweets_without_a_vector_are_reported_and_retried(conn, data_dir, write_
     def encode(texts):
         return [None if text == ruri[N] else axis(0, 768) for text in texts]
 
-    assert embed_tweets(conn, "tweet_ruri", "ruri", ruri, encode) == (3, [N])
-    assert embed_tweets(conn, "tweet_ruri", "ruri", ruri, lambda texts: [axis(0, 768) for _ in texts]) == (1, [])
+    assert embed_tweets(conn, "tweet_ruri", "ruri", ruri, lambda: encode) == (3, [N])
+    assert embed_tweets(conn, "tweet_ruri", "ruri", ruri, lambda: lambda texts: [axis(0, 768) for _ in texts]) == (1, [])
 
 
 def test_same_image_is_embedded_once(conn, data_dir, write_meta, write_media):
@@ -108,7 +108,7 @@ def test_same_image_is_embedded_once(conn, data_dir, write_meta, write_media):
     write_media(M, 1, b"same")
     ingest(conn, data_dir)
     calls = []
-    assert embed_images(conn, data_dir, "qwen", lambda paths: calls.append(paths) or [axis(0, 2048)]) == 1
+    assert embed_images(conn, data_dir, "qwen", lambda: lambda paths: calls.append(paths) or [axis(0, 2048)]) == 1
     assert len(calls) == 1
 
 
@@ -118,7 +118,7 @@ def test_rrf_orders_by_summed_reciprocal_rank():
 
 def test_search_modes(conn, data_dir, write_meta, write_media):
     setup_tweets(conn, data_dir, write_meta, write_media)
-    run_ocr(conn, data_dir, lambda path: "スクリーンショットの文字" if b"tool" in path.read_bytes() else "", engine="fake")
+    run_ocr(conn, data_dir, lambda: lambda path: "スクリーンショットの文字" if b"tool" in path.read_bytes() else "", engine="fake")
     embed_all(conn, data_dir)
 
     def ruri_query(text):
@@ -270,8 +270,8 @@ def test_text_vectors_are_removed_when_the_input_disappears(conn, data_dir, writ
     # 本文も OCR の文字もないツイートは入力にしない。
     assert set(ruri) == {M}
 
-    embed_tweets(conn, "tweet_ruri", "ruri", {L: "x", M: "y"}, lambda texts: [axis(0, 768) for _ in texts])
-    embed_tweets(conn, "tweet_ruri", "ruri", ruri, lambda texts: [axis(0, 768) for _ in texts])
+    embed_tweets(conn, "tweet_ruri", "ruri", {L: "x", M: "y"}, lambda: lambda texts: [axis(0, 768) for _ in texts])
+    embed_tweets(conn, "tweet_ruri", "ruri", ruri, lambda: lambda texts: [axis(0, 768) for _ in texts])
     assert [t for (t,) in conn.execute("SELECT tweet_id FROM tweet_ruri")] == [M]
 
 
@@ -389,8 +389,8 @@ def test_similar_uses_filtered_out_origins_full_chain(conn, data_dir, write_meta
     write_media(M, 1, b"shared")
     ingest(conn, data_dir)
     for table, size in (("tweet_ruri", 768), ("tweet_qwen", 2048)):
-        embed_tweets(conn, table, "test", {N: "quoted", M: "target"}, lambda texts: [axis(0, size) for _ in texts])
-    embed_images(conn, data_dir, "test", lambda paths: [axis(0, 2048) for _ in paths])
+        embed_tweets(conn, table, "test", {N: "quoted", M: "target"}, lambda: lambda texts: [axis(0, size) for _ in texts])
+    embed_images(conn, data_dir, "test", lambda: lambda paths: [axis(0, 2048) for _ in paths])
     for mode in ("ruri", "qwen3vl-text", "qwen3vl-image", "rrf"):
         assert similar(conn, L, mode, source="bookmarks") == [M]
         assert search(conn, "quoted", mode, lambda _: axis(0, 768), lambda _: axis(0, 2048), source="likes") == [L]
@@ -400,13 +400,13 @@ def test_membership_changes_do_not_repeat_ocr_or_embeddings(conn, data_dir, writ
     write_meta("likes", L, content="text", count=1)
     write_media(L, 1, b"shared")
     ingest(conn, data_dir)
-    assert run_ocr(conn, data_dir, lambda path: "OCR", engine="test") == 1
+    assert run_ocr(conn, data_dir, lambda: lambda path: "OCR", engine="test") == 1
 
     def embed():
         ruri, qwen = tweet_inputs(conn)
-        return (embed_tweets(conn, "tweet_ruri", "test", ruri, lambda texts: [axis(0, 768) for _ in texts]),
-                embed_tweets(conn, "tweet_qwen", "test", qwen, lambda texts: [axis(0, 2048) for _ in texts]),
-                embed_images(conn, data_dir, "test", lambda paths: [axis(0, 2048) for _ in paths]))
+        return (embed_tweets(conn, "tweet_ruri", "test", ruri, lambda: lambda texts: [axis(0, 768) for _ in texts]),
+                embed_tweets(conn, "tweet_qwen", "test", qwen, lambda: lambda texts: [axis(0, 2048) for _ in texts]),
+                embed_images(conn, data_dir, "test", lambda: lambda paths: [axis(0, 2048) for _ in paths]))
 
     assert embed() == ((1, []), (1, []), 1)
     before = conn.execute("SELECT embedded_at FROM tweet_ruri").fetchall()
@@ -414,7 +414,7 @@ def test_membership_changes_do_not_repeat_ocr_or_embeddings(conn, data_dir, writ
     write_meta("bookmarks", M, content="", count=1)
     write_media(M, 1, b"shared")
     ingest(conn, data_dir)
-    assert run_ocr(conn, data_dir, lambda path: "OCR", engine="test") == 0
+    assert run_ocr(conn, data_dir, lambda: lambda path: "OCR", engine="test") == 0
     assert embed() == ((1, []), (1, []), 0)
     assert conn.execute("SELECT embedded_at FROM tweet_ruri WHERE tweet_id = %s", (L,)).fetchall() == before
     assert conn.execute("SELECT count(*) FROM images").fetchone() == (1,)
@@ -428,7 +428,7 @@ def test_cli_search_and_similar_source_options(conn, data_dir, write_meta, monke
     write_meta("bookmarks", M, content="猫")
     ingest(conn, data_dir)
     ruri, _ = tweet_inputs(conn)
-    embed_tweets(conn, "tweet_ruri", "test", ruri, lambda texts: [axis(0, 768) for _ in texts])
+    embed_tweets(conn, "tweet_ruri", "test", ruri, lambda: lambda texts: [axis(0, 768) for _ in texts])
     monkeypatch.setattr(cli, "query_encoders", lambda: (lambda _: axis(0, 768), lambda _: axis(0, 2048)))
     assert cli.main(["search", "猫", "--mode", "fulltext", "--source", "bookmarks"]) == 0
     output = capsys.readouterr().out
@@ -439,3 +439,40 @@ def test_cli_search_and_similar_source_options(conn, data_dir, write_meta, monke
     assert cli.main(["search", "猫", "--mode", "fulltext"]) == 0
     output = capsys.readouterr().out
     assert f"/status/{M}" in output and f"/status/{L}" in output
+
+
+@pytest.mark.parametrize("args", [("embed", "text"), ("embed", "images"), ("tag",), ("ocr",), ("frames",)])
+def test_empty_compute_commands_skip_model_loads_and_gpu_lock(conn, data_dir, tmp_path, monkeypatch, args):
+    import fcntl
+    from concurrent.futures import ThreadPoolExecutor
+
+    from xsaved import cli, embed, ocr, tagger
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("attempted to load a model or tokenizer with no work")
+
+    for module, name in ((embed, "load_model"), (embed, "load_qwen"), (embed, "load_tokenizer"),
+                         (tagger, "pixai_predictor"), (ocr, "rapidocr_reader")):
+        monkeypatch.setattr(module, name, unexpected, raising=name != "load_tokenizer")
+    lock_path = tmp_path / "gpu.lock"
+    lock_path.touch()
+    monkeypatch.setenv("XSAVED_GPU_LOCK", str(lock_path))
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        with lock_path.open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            assert worker.submit(cli.main, list(args)).result(timeout=3) == 0
+
+
+def test_embed_tweets_loads_encoder_once_for_pending_input(conn, data_dir, write_meta):
+    write_meta("likes", L, content="text")
+    ingest(conn, data_dir)
+    loads = []
+
+    def load():
+        loads.append(True)
+        return lambda texts: [axis(0, 768) for _ in texts]
+
+    assert embed_tweets(conn, "tweet_ruri", "test", {L: "text"}, load) == (1, [])
+    assert embed_tweets(conn, "tweet_ruri", "test", {L: "text"}, load) == (0, [])
+    assert loads == [True]

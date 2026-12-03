@@ -58,11 +58,11 @@ def test_tagging_records_each_image_once_per_model(conn, data_dir, write_meta, w
         seen.append(path.name)
         return [("character", "hatsune_miku", 0.8)] if path.name.startswith(str(Q)) else []
 
-    assert run_tagging(conn, data_dir, predict, model="m1") == 2
-    assert run_tagging(conn, data_dir, predict, model="m1") == 0
+    assert run_tagging(conn, data_dir, lambda: predict, model="m1") == 2
+    assert run_tagging(conn, data_dir, lambda: predict, model="m1") == 0
     assert conn.execute("SELECT sha256, tag FROM image_tags").fetchall() == [(sha["miku"], "hatsune_miku")]
     # モデルを変えると、すべての画像にかけ直す。
-    assert run_tagging(conn, data_dir, predict, model="m2") == 2
+    assert run_tagging(conn, data_dir, lambda: predict, model="m2") == 2
     assert len(seen) == 4
 
 
@@ -133,3 +133,18 @@ def test_dropped_danbooru_connection_counts_as_failed_lookup(monkeypatch):
 
     monkeypatch.setattr(urllib.request, "urlopen", urlopen)
     assert Danbooru(interval=0).names("blue_archive") is None
+
+
+def test_tagging_loads_predictor_once_for_pending_image(conn, data_dir, write_meta, write_media):
+    write_meta("likes", L, count=1)
+    write_media(L, 1, b"image")
+    ingest(conn, data_dir)
+    loads = []
+
+    def load():
+        loads.append(True)
+        return lambda path: [("character", "cat", 0.9)]
+
+    assert run_tagging(conn, data_dir, load) == 1
+    assert run_tagging(conn, data_dir, load) == 0
+    assert loads == [True]

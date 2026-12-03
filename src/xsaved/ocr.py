@@ -29,13 +29,16 @@ def pending_images(conn: psycopg.Connection, limit: int | None) -> list[tuple[st
     ).fetchall()
 
 
-def run_ocr(conn: psycopg.Connection, data_dir: Path, read: Callable[[Path], str],
+def run_ocr(conn: psycopg.Connection, data_dir: Path, load_reader: Callable[[], Callable[[Path], str]],
             engine: str = ENGINE, limit: int | None = None) -> int:
     run_id = db.start_run(conn, "ocr")
     done = 0
     try:
+        images = pending_images(conn, limit)
+        if images:
+            read = load_reader()
         # 一枚ずつ記録するので、途中で止めても次の実行は残りから始まる。
-        for sha256, path in pending_images(conn, limit):
+        for sha256, path in images:
             text = read(data_dir / "media" / path)
             conn.execute(
                 "UPDATE images SET ocr_text = %s, ocr_engine = %s, ocr_at = now() WHERE sha256 = %s",

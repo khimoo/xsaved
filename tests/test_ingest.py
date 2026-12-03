@@ -70,7 +70,7 @@ def test_liked_tweets_and_media(conn, data_dir, write_meta, write_media):
     assert conn.execute("SELECT id, first_seen_at FROM tweets ORDER BY id").fetchall() == seen
 
     (data_dir / "media" / f"{WITH_PHOTOS}_2.png").unlink()
-    ingest(conn, data_dir)
+    ingest(conn, data_dir, accept_changed=True)
     assert "incomplete_media: 1" in status_lines(conn)
 
 
@@ -179,7 +179,9 @@ def test_005_preserves_legacy_data_and_vectors(pg_socket_dir):
         assert legacy.execute("SELECT bookmarked FROM tweets").fetchall() == [(False,)]
         for table in tables:
             after = legacy.execute(f"SELECT * FROM {table}").fetchall()
-            assert ([row[:-1] for row in after] if table == "tweets" else after) == before[table]
+            if table == "tweets":
+                after = [row[:len(old)] for row, old in zip(after, before[table], strict=True)]
+            assert after == before[table]
 
 
 def test_bookmark_status_counts_saved_union_and_context(conn, data_dir, write_meta):
@@ -211,3 +213,51 @@ def test_load_chains_selects_roots_by_source_and_quotes_keep_bookmarks(conn, dat
     write_meta("quotes", Q, quote_id=L, content="bookmark")
     ingest(conn, data_dir)
     assert conn.execute("SELECT liked, bookmarked FROM tweets WHERE id = %s", (Q,)).fetchone() == (False, True)
+
+
+def test_unchanged_ingest_preserves_row_versions(conn, data_dir, write_meta, write_media):
+    write_meta("likes", L, count=2, reply_id=R)
+    write_meta("likes", Q, quote_id=L, mtime=1)
+    write_meta("likes", Q, mtime=2)
+    write_meta("replies", R)
+    write_media(L, 1, b"image")
+    write_media(L, 2, b"video", extension="mp4")
+    ingest(conn, data_dir)
+
+    def versions():
+        return {
+            table: conn.execute(f"SELECT xmin::text, * FROM {table} ORDER BY 2, 3").fetchall()
+            for table in ("tweets", "quotes", "replies", "media", "images", "videos")
+        }
+
+    before = versions()
+    assert all(before.values())
+    ingest(conn, data_dir)
+    assert versions() == before
+
+    write_meta("bookmarks", L, count=2, reply_id=R)
+    ingest(conn, data_dir)
+    assert conn.execute("SELECT liked, bookmarked FROM tweets WHERE id = %s", (L,)).fetchone() == (True, True)
+
+
+def test_legacy_metadata_hash_is_backfilled_once(conn, data_dir, write_meta):
+    import json
+
+    path = write_meta("likes", L, content="本文")
+    meta = json.loads(path.read_text(encoding="utf-8"))
+    conn.execute("INSERT INTO tweets (id, liked, metadata, media_count) VALUES (%s, true, %s::jsonb, 0)",
+                 (L, json.dumps(meta)))
+
+    def version():
+        return conn.execute("SELECT xmin::text, metadata_sha256 FROM tweets WHERE id = %s", (L,)).fetchone()
+
+    old_xmin, old_hash = version()
+    assert old_hash is None
+    ingest(conn, data_dir)
+    xmin, digest = version()
+    assert xmin != old_xmin
+    assert digest == hashlib.sha256(
+        json.dumps(meta, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+    ).hexdigest()
+    ingest(conn, data_dir)
+    assert version() == (xmin, digest)
