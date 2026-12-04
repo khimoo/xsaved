@@ -48,8 +48,15 @@ def delete(conn: psycopg.Connection, data_dir: Path, tweet_id: int) -> list[int]
     # DB にない ID でもファイルは消す。ファイルを消してから DB を消すので、途中で止まった削除をやり直せる。
     doomed = [tweet_id] if row is None else tweets_to_delete(conn, tweet_id)
     files = sorted({path for doomed_id in doomed for path in files_of(data_dir, doomed_id)})
+    # 手元のファイルが欠けていても、サーバーの写しは消す。DB の media 表のファイル名も消す対象に足す。
+    # 手元に無いファイルの JSON（meta/）の名前は DB に無いので、手元にあるものだけになる。
+    registered = {
+        f"media/{name}"
+        for (name,) in conn.execute("SELECT path FROM media WHERE tweet_id = ANY(%s)", (doomed,)).fetchall()
+    }
+    published = sorted({path.relative_to(data_dir).as_posix() for path in files} | registered)
     try:
-        unpublish([path.relative_to(data_dir).as_posix() for path in files])
+        unpublish(published)
     except PublishError as e:
         raise DeleteError(str(e)) from e
     for path in files:

@@ -154,3 +154,22 @@ def test_delete_unpublishes_relative_paths_before_removing_local_data(
         assert ids(conn) == set()
         assert not image.exists() and not meta.exists()
         assert archive_entries(data_dir) == set()
+
+
+def test_delete_unpublishes_registered_media_missing_locally(conn, data_dir, write_meta, write_media, monkeypatch, tmp_path):
+    # 手元のメディアが欠けていても、DB に登録されたファイル名でサーバーの写しを消す。
+    import shlex
+    import sys
+
+    write_meta("likes", L, count=1)
+    image = write_media(L, 1, b"image")
+    ingest(conn, data_dir)
+    image.unlink()
+    received = tmp_path / "received"
+    script = tmp_path / "unpublisher.py"
+    script.write_text("import sys\nfrom pathlib import Path\nPath(sys.argv[1]).write_text(sys.stdin.read())\n", encoding="utf-8")
+    monkeypatch.setenv("XSAVED_UNPUBLISH", shlex.join([sys.executable, str(script), str(received)]))
+
+    assert cli.main(["delete", str(L)]) == 0
+    assert sorted(received.read_text(encoding="utf-8").splitlines()) == [f"media/{L}_1.jpg", f"meta/likes/{L}_0.json"]
+    assert ids(conn) == set()
