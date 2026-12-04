@@ -1,4 +1,5 @@
 import argparse
+import functools
 import os
 import sys
 from pathlib import Path
@@ -115,11 +116,15 @@ def query_encoders():
             models[name] = loader()
         return models[name]
 
+    # 検索ページは同じ語で列ごとに検索し、そのたびに埋め込む。CPU だけのサーバーでは Qwen の推論が 1 回 20 秒を超えるので、
+    # 同じ語の埋め込みは使い回す。
+    @functools.lru_cache(maxsize=64)
     def ruri(text):
-        return load("ruri", lambda: load_model(RURI)).encode([text])[0]
+        return tuple(load("ruri", lambda: load_model(RURI)).encode([text])[0])
 
+    @functools.lru_cache(maxsize=64)
     def qwen(text):
-        return load("qwen", lambda: TextOnly(load_qwen())).encode([text])[0]
+        return tuple(load("qwen", lambda: TextOnly(load_qwen())).encode([text])[0])
 
     return ruri, qwen
 

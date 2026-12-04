@@ -476,3 +476,27 @@ def test_embed_tweets_loads_encoder_once_for_pending_input(conn, data_dir, write
     assert embed_tweets(conn, "tweet_ruri", "test", {L: "text"}, load) == (1, [])
     assert embed_tweets(conn, "tweet_ruri", "test", {L: "text"}, load) == (0, [])
     assert loads == [True]
+
+
+def test_query_encoders_reuse_the_vector_of_the_same_query(monkeypatch):
+    # 検索ページは同じ語を列ごとに埋め込む。CPU のサーバーでは Qwen が遅いので、同じ語は 1 回だけ推論する。
+    from xsaved import cli, embed
+
+    calls = []
+
+    class Model:
+        def encode(self, texts):
+            calls.append(texts[0])
+            return [[0.5, 0.25]]
+
+    monkeypatch.delenv("XSAVED_GPU_LOCK", raising=False)
+    monkeypatch.setattr(embed, "load_model", lambda model: Model())
+    monkeypatch.setattr(embed, "load_qwen", lambda: None)
+    monkeypatch.setattr(embed, "TextOnly", lambda _: Model())
+    ruri, qwen = cli.query_encoders()
+    assert list(qwen("猫")) == [0.5, 0.25]
+    assert list(qwen("猫")) == [0.5, 0.25]
+    qwen("犬")
+    ruri("猫")
+    ruri("猫")
+    assert calls == ["猫", "犬", "猫"]
