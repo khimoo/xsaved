@@ -103,7 +103,7 @@ def retry(conn, data_dir: Path) -> int:
 
 def query_encoders():
     """検索のクエリを埋め込む関数を返す。モデルは最初に使うときに読み込む。"""
-    from .embed import RURI, TextOnly, hold_gpu_lock, load_model, load_qwen
+    from .embed import RURI, TextOnly, hold_gpu_lock, load_model, load_qwen, resident
 
     models = {}
 
@@ -120,11 +120,11 @@ def query_encoders():
     # 同じ語の埋め込みは使い回す。
     @functools.lru_cache(maxsize=64)
     def ruri(text):
-        return tuple(load("ruri", lambda: load_model(RURI)).encode([text])[0])
+        return tuple(load("ruri", lambda: resident(load_model(RURI))).encode([text])[0])
 
     @functools.lru_cache(maxsize=64)
     def qwen(text):
-        return tuple(load("qwen", lambda: TextOnly(load_qwen())).encode([text])[0])
+        return tuple(load("qwen", lambda: TextOnly(resident(load_qwen()))).encode([text])[0])
 
     return ruri, qwen
 

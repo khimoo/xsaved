@@ -262,6 +262,28 @@ def load_qwen():
     return load_model(QWEN, model_kwargs={"dtype": torch.bfloat16})
 
 
+def resident(model):
+    """CPU で推論するとき、ファイルから mmap した重みをプロセスのメモリに写して返す。
+
+    safetensors の重みはファイルの mmap のままだと、ページキャッシュに数えられ、プロセスが使うメモリに出ない。
+    Oracle Cloud の Always Free は、メモリの使用率も 20% 未満が 7 日続くとインスタンスを回収しうるので、
+    検索サーバーが実際に使う重みをメモリに置き、使用率に出るようにする。GPU では重みを VRAM に移すので何もしない。
+    """
+    if inference_device() != "cpu":
+        return model
+    import torch
+
+    with torch.no_grad():
+        for module in model.modules():
+            for name, parameter in list(module._parameters.items()):
+                if parameter is not None:
+                    parameter.data = parameter.data.clone()
+            for name, buffer in list(module._buffers.items()):
+                if buffer is not None:
+                    module._buffers[name] = buffer.clone()
+    return model
+
+
 class TextOnly:
     """渡した文字列を、常にテキストとして埋め込む。
 

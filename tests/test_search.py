@@ -492,6 +492,7 @@ def test_query_encoders_reuse_the_vector_of_the_same_query(monkeypatch):
     monkeypatch.delenv("XSAVED_GPU_LOCK", raising=False)
     monkeypatch.setattr(embed, "load_model", lambda model: Model())
     monkeypatch.setattr(embed, "load_qwen", lambda: None)
+    monkeypatch.setattr(embed, "resident", lambda model: model)
     monkeypatch.setattr(embed, "TextOnly", lambda _: Model())
     ruri, qwen = cli.query_encoders()
     assert list(qwen("猫")) == [0.5, 0.25]
