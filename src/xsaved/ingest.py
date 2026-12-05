@@ -254,6 +254,8 @@ def sync_media(conn: psycopg.Connection, media_dir: Path, files, rows, accept_ch
 
 
 def root_condition(source: str) -> str:
+    if set(source.split(",")) == {"likes", "bookmarks"}:
+        source = "all"
     if source not in ROOT_SOURCES:
         raise ValueError(f"unknown source: {source}")
     return ROOT_SOURCES[source]

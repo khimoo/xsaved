@@ -1,5 +1,4 @@
 import argparse
-import functools
 import os
 import sys
 from pathlib import Path
@@ -35,6 +34,9 @@ def run_ingest(conn, data_dir: Path, accept_changed: bool = False) -> bool:
     try:
         publish()
         ingest(conn, data_dir, accept_changed=accept_changed)
+    except (OSError, ValueError) as e:
+        print(str(e), file=sys.stderr)
+        return 1
     except PublishError as e:
         print(f"publish failed: {e}", file=sys.stderr)
         return False
@@ -102,31 +104,11 @@ def retry(conn, data_dir: Path) -> int:
 
 
 def query_encoders():
-    """検索のクエリを埋め込む関数を返す。モデルは最初に使うときに読み込む。"""
-    from .embed import RURI, TextOnly, hold_gpu_lock, load_model, load_qwen, resident
+    from .embed import QueryModels
 
-    models = {}
-
-    def load(name, loader):
-        if name not in models:
-            # 夜間の画像の埋め込みは数時間かかるので、検索はロックを待たずに諦める。取れたら、モデルを VRAM に
-            # 載せている間（プロセスが終わるまで）持ち続け、後から始まった埋め込みを待たせる。
-            if "lock" not in models:
-                models["lock"] = hold_gpu_lock(os.environ.get("XSAVED_GPU_LOCK"))
-            models[name] = loader()
-        return models[name]
-
-    # 検索ページは同じ語で列ごとに検索し、そのたびに埋め込む。CPU だけのサーバーでは Qwen の推論が 1 回 20 秒を超えるので、
-    # 同じ語の埋め込みは使い回す。
-    @functools.lru_cache(maxsize=64)
-    def ruri(text):
-        return tuple(load("ruri", lambda: resident(load_model(RURI))).encode([text])[0])
-
-    @functools.lru_cache(maxsize=64)
-    def qwen(text):
-        return tuple(load("qwen", lambda: TextOnly(resident(load_qwen()))).encode([text])[0])
-
-    return ruri, qwen
+    models = QueryModels(os.environ.get("XSAVED_GPU_LOCK"),
+                         float(os.environ.get("XSAVED_GPU_IDLE_SECONDS", "600")))
+    return models.ruri, models.qwen
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -149,6 +131,7 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("sync", help="fetch likes and bookmarks, ingest, fetch replies and quotes and ingest again")
     delete_parser = commands.add_parser("delete", help="delete saved tweets from the database and disk")
     delete_parser.add_argument("tweet_ids", nargs="+", type=int)
+    commands.add_parser("doctor", help="diagnose Postgres, cookies, GPU and queues")
     commands.add_parser("status", help="show counts of unfinished work and the last runs")
     ocr_parser = commands.add_parser("ocr", help="read text in images that have not been read yet")
     ocr_parser.add_argument("--limit", type=int)
@@ -177,13 +160,23 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        return _run_command(args)
+        from .config import configuration
+
+        with configuration():
+            return _run_command(args)
+    except (OSError, ValueError) as e:
+        print(str(e), file=sys.stderr)
+        return 1
     except PublishError as e:
         print(f"publish failed: {e}", file=sys.stderr)
         return 1
 
 
 def _run_command(args: argparse.Namespace) -> int:
+    if args.command == "doctor":
+        from .status import doctor
+
+        return doctor()
     with db.connect() as conn:
         if args.command == "migrate":
             db.migrate(conn)
@@ -206,8 +199,13 @@ def _run_command(args: argparse.Namespace) -> int:
             ruri, qwen = query_encoders()
             if args.preload:
                 # 実際に検索で使うインスタンスで短文を 1 回推論し、初回検索時のロードと初期化待ちをなくす。
-                ruri("warmup")
-                qwen("warmup")
+                from .embed import GpuBusy
+
+                try:
+                    ruri("warmup")
+                    qwen("warmup")
+                except GpuBusy as error:
+                    print(error, file=sys.stderr)
             serve(conn, data_dir, args.host, args.port, ruri, qwen)
             return 0
         if args.command == "fetch":

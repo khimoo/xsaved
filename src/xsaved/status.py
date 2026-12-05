@@ -36,3 +36,60 @@ def status_lines(conn: psycopg.Connection) -> list[str]:
             result = "ok" if ok else f"failed {error}"
             lines.append(f"last {kind}: {finished_at.isoformat()} {result}")
     return lines
+
+
+def doctor() -> int:
+    import os
+    import subprocess
+
+    from . import db
+    from .embed import GpuBusy, hold_gpu_lock, inference_device
+
+    healthy = True
+    try:
+        with db.connect() as conn:
+            print("Postgres: reachable")
+            extensions = dict(conn.execute(
+                "SELECT name, installed_version FROM pg_available_extensions WHERE name IN ('vector', 'pgroonga')"
+            ).fetchall())
+            for name in ("vector", "pgroonga"):
+                installed = extensions.get(name)
+                print(f"{name}: {installed or ('available, run migrate' if name in extensions else 'unavailable')}")
+                healthy &= bool(installed)
+            for name, query in COUNTS.items():
+                print(f"{name}: {conn.execute(query).fetchone()[0]}")
+            for kind, table in (("likes", "likejs_fetches"), ("quotes", "quote_fetches"), ("replies", "reply_fetches")):
+                count = conn.execute(f"SELECT count(*) FROM {table} WHERE NOT ok").fetchone()[0]
+                print(f"retry {kind}: {count}")
+    except (psycopg.Error, OSError) as error:
+        print(f"Postgres/queues: {type(error).__name__}")
+        healthy = False
+
+    try:
+        probe = subprocess.run([
+            os.environ.get("XSAVED_GALLERY_DL", "gallery-dl"), "--cookies-from-browser",
+            os.environ.get("XSAVED_COOKIES_FROM_BROWSER", "firefox"),
+            "--config-ignore", "--no-input", "--range", "1", "--get-urls", "https://x.com/i/bookmarks",
+        ], capture_output=True, timeout=30, check=False)
+        cookies_ok = probe.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        cookies_ok = False
+    print(f"Cookie: {'bookmark request succeeded' if cookies_ok else 'bookmark request failed'}")
+    healthy &= cookies_ok
+
+    try:
+        print(f"GPU device: {inference_device()}")
+    except (ImportError, OSError, RuntimeError):
+        print("GPU device: PyTorch unavailable")
+    try:
+        path = os.environ.get("XSAVED_GPU_LOCK")
+        handle = hold_gpu_lock(path or None)
+        if handle is not None:
+            handle.close()
+        print(f"GPU lock: {'available' if handle is not None else 'unconfigured'}")
+    except GpuBusy:
+        print("GPU lock: busy")
+    except OSError:
+        print("GPU lock: cannot open")
+        healthy = False
+    return 0 if healthy else 1

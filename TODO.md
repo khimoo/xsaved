@@ -8,8 +8,6 @@
 - [ ] テストを uv の依存で動かす。
   - 今のテストは Nix の python3 の psycopg と pytest で動き、uv.lock の psycopg と版がずれる。
   - pytest を uv の dev 依存グループに入れ、本番の `xsaved` コマンドは dev グループを入れないようにする。テスト用の Postgres（pgvector と PGroonga）の渡し方は未定（Astra の案は flake_public の devShell）。
-- [ ] 開発用の checkout で CLI を動かすときに、本番の venv と DB を使わないようにする。
-  - flake_public の `xsaved-env` は本番の venv、DB、データの場所を設定するので、開発用の checkout をその中で動かすと本番のデータに書き込む。
 - [ ] 動画をそのまま Qwen3-VL-Embedding に入力し、動きも含めた動画 1 本のベクトルを作れるようにする。
   - 2026-10-26 に RX 6600 で、45 秒の動画（1 秒 1 フレームで 45 フレーム、全フレームの合計を約 790 万画素に縮小）を sentence-transformers 6.1.0 経由で入力すると、計算のキューが VRAM から追い出されたあと（カーネルのログに `queue evicted`）、GPU が応答しなくなった。メモリ不足の例外にはならず、カーネルが GPU 全体をリセットし、GNOME のセッションも落ちた。
   - transformers 5.20 は、Qwen3-VL の動画にフレームごとの画素の上限をかけない（実行時に警告が出る）。この実験では、フレームを先に縮小して渡していた。

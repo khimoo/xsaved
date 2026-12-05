@@ -6,19 +6,18 @@ import secrets
 import shutil
 from collections import OrderedDict
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import psycopg
 
-from .embed import GpuBusy
+from .embed import GpuBusy, RURI_QUERY_PREFIX
 from .ingest import root_condition
-from .search import SIMILAR_MODES, search, similar
+from .search import SIMILAR_MODES, ocr_filter, rrf, search, similar
 
 LIMIT = 20
-# 検索方法ごとに独立した列で見せる。RRF で一本にまとめると、一つの方法だけが見つけたツイート
-# （本文のない画像など）が上位に出ないので、Web UI では合算しない。
 COLUMNS = (
     ("ruri", "ruri（本文とOCR）"),
     ("qwen3vl-text", "Qwen（本文とOCR）"),
@@ -32,28 +31,37 @@ MAX_DEPTH = 10
 REPLY_MAX_DEPTH = 10000
 
 STYLE = """
-body { font-family: sans-serif; margin: 0 auto; padding: 1rem; line-height: 1.5; }
-form { display: flex; flex-wrap: wrap; gap: .5rem; max-width: 46rem; margin-bottom: 1rem; }
-form button { white-space: nowrap; }
-input[name=q] { flex: 1; min-width: 12rem; padding: .4rem; font-size: 1rem; }
-.columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr)); gap: 1.5rem; align-items: start; }
-.columns section { display: flex; flex-direction: column; min-height: 0; }
-.columns [data-result] { display: flex; flex-direction: column; min-height: 0; }
-.cards { max-height: 70vh; overflow-y: auto; min-height: 0; }
-footer { padding: .5rem 0; }
-.error { color: #a22; }
-h2 { font-size: 1rem; margin: 0; border-bottom: 2px solid #888; }
-article { border-bottom: 1px solid #ccc; padding: .8rem 0; }
-blockquote { border-left: 3px solid #ccc; margin: .5rem 0; padding-left: .8rem; }
-.thread { color: #555; border-left: 3px solid #9ab; margin-bottom: .5rem; padding-left: .8rem; }
-.media { display: grid; grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr)); gap: .3rem; }
-.media img, .media video { width: 100%; border-radius: .3rem; }
-header { color: #555; font-size: .9rem; }
-p { white-space: pre-wrap; margin: .3rem 0; }
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans&family=JetBrains+Mono&family=Noto+Sans+JP&display=swap');
+:root { color-scheme: dark; background: #0F172A; color: #e2e8f0; font-family: "IBM Plex Sans", "Noto Sans JP", sans-serif; }
+body { max-width: 110rem; margin: auto; padding: clamp(1rem, 3vw, 3rem); }
+form, fieldset { display: flex; gap: .75rem; flex-wrap: wrap; align-items: center; }
+form { margin-block: 1rem; }
+fieldset { border: 0; padding: 0; }
+legend { font-size: .85rem; }
+input, button, .chip { background: #1B2336; border: 1px solid #64748b; border-radius: .5rem; padding: .55rem; color: inherit; }
+button, .chip { cursor: pointer; }
+button:hover, .chip:has(:checked) { border-color: #22C55E; }
+:focus-visible, article.selected { outline: 2px solid #22C55E; outline-offset: 3px; }
+a { color: #22C55E; }
+.columns { margin-top: 1rem; }
+[data-view=grid] section:has([data-mode]:not([data-mode=rrf])), [data-view=grid] section[data-mode],
+[data-view=compare] section:has([data-mode=rrf]) { display: none; }
+[data-view=grid] .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr)); gap: 1rem; }
+[data-view=compare] .columns { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(18rem, 1fr); gap: 1rem; overflow-x: auto; padding: .4rem; }
+article, .banner { background: #1B2336; border-radius: .75rem; padding: 1rem; margin-bottom: .6rem; overflow-wrap: anywhere; }
+.banner { border-left: .25rem solid #fbbf24; }
+footer, header { color: #b9c5d7; font-family: "JetBrains Mono", "Noto Sans JP", monospace; font-size: .85rem; }
+blockquote, .thread { border-left: 2px solid #64748b; margin: .5rem 0; padding-left: .8rem; }
+.media { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(8rem, 100%), 1fr)); gap: .4rem; }
+.media img, .media video { width: 100%; border-radius: .4rem; }
+p { white-space: pre-wrap; }
+dialog { position: fixed; inset: 0 0 0 auto; margin: 0; width: min(38rem, 90vw); max-height: 100%; height: 100%; background: #0F172A; border: 0; }
+dialog::backdrop { background: #0009; }
 """
 
 
 SCRIPT = """
+function bindMore() {
 document.querySelectorAll('[data-result]').forEach(pane => {
     const button = pane.querySelector('.more');
     const cards = pane.querySelector('.cards');
@@ -80,16 +88,90 @@ document.querySelectorAll('[data-result]').forEach(pane => {
         }
     });
 });
+}
+
+const form = document.querySelector('form');
+const view = document.querySelector('#view');
+const drawer = document.querySelector('dialog');
+let selected = null;
+const main = () => document.querySelector('main');
+function updateView() {
+    const compare = main().dataset.view === 'compare';
+    view.textContent = compare ? '統合グリッド' : 'モデル比較';
+    view.setAttribute('aria-pressed', String(compare));
+    form.elements.view.value = main().dataset.view;
+}
+view.onclick = () => {
+    main().dataset.view = main().dataset.view === 'compare' ? 'grid' : 'compare';
+    updateView();
+};
+form.addEventListener('change', event => {
+    if (event.target.name !== 'source') return;
+    const chips = [...form.querySelectorAll('[name=source]')];
+    if (!chips.some(chip => chip.checked)) chips.find(chip => chip !== event.target).checked = true;
+    form.requestSubmit();
+});
+function detail(card) {
+    const copy = card.cloneNode(true);
+    copy.querySelector('.detail').remove();
+    drawer.querySelector('div').replaceChildren(copy);
+    drawer.showModal();
+}
+drawer.querySelector('#close').onclick = () => drawer.close();
+drawer.addEventListener('close', () => drawer.querySelector('div').replaceChildren());
+document.addEventListener('click', event => {
+    const button = event.target.closest('main .detail');
+    if (button) detail(button.closest('article'));
+});
+document.addEventListener('keydown', event => {
+    if (event.altKey || event.ctrlKey || event.metaKey || drawer.open ||
+        event.target.closest('input, textarea, button, a, video, [contenteditable]')) return;
+    const cards = [...main().querySelectorAll('.columns article')].filter(card => card.offsetWidth);
+    if (event.key === '/') form.elements.q.focus();
+    else if (event.key === 'v') view.click();
+    else if (['j', 'k'].includes(event.key) && cards.length) {
+        const index = cards.indexOf(selected);
+        selected?.classList.remove('selected');
+        selected = cards[Math.max(0, Math.min(cards.length - 1, index + (event.key === 'j' ? 1 : -1)))];
+        selected.classList.add('selected');
+        selected.scrollIntoView({block: 'nearest'});
+    } else if (cards.includes(selected) && event.key === 'Enter') detail(selected);
+    else if (cards.includes(selected) && event.key === 's') location.href = selected.querySelector('.similar').href;
+    else return;
+    event.preventDefault();
+});
+async function updateResults() {
+    if (main().dataset.pending !== 'true') return;
+    try {
+        const url = new URL(location.href);
+        url.searchParams.set('_fragment', '1');
+        const response = await fetch(url);
+        if (!response.ok) throw new Error();
+        const next = new DOMParser().parseFromString(await response.text(), 'text/html').querySelector('main');
+        if (next.dataset.pending === 'true') {
+            setTimeout(updateResults, 1200);
+            return;
+        }
+        next.dataset.view = main().dataset.view;
+        main().replaceWith(next);
+        bindMore();
+    } catch {
+        main().querySelector('.banner').textContent = '検索結果の更新に失敗しました。検索をやり直してください。';
+    }
+}
+bindMore();
+updateView();
+setTimeout(updateResults, 1200);
 """
 
 
 class ResultCache:
     def __init__(self):
-        self.pages: OrderedDict[str, tuple[dict[str, list[int]], str]] = OrderedDict()
+        self.pages: OrderedDict = OrderedDict()
 
-    def add(self, rankings: dict[str, list[int]], source: str = "all") -> str:
+    def add(self, rankings: dict[str, list[int]], source: str = "all", ocr: str = "", tags: str = "") -> str:
         token = secrets.token_urlsafe(32)
-        self.pages[token] = (rankings, source)
+        self.pages[token] = (rankings, {"source": source, "ocr": ocr, "tags": tags})
         if len(self.pages) > 8:
             self.pages.popitem(last=False)
         return token
@@ -99,7 +181,7 @@ class ResultCache:
         self.pages.move_to_end(token)
         return rankings
 
-    def source(self, token: str) -> str:
+    def filters(self, token: str) -> dict:
         return self.pages[token][1]
 
 
@@ -108,7 +190,7 @@ def more_results(conn: psycopg.Connection, cache: ResultCache, params: dict[str,
     mode = params.get("mode", "")
     if not offset_text.isascii() or not offset_text.isdecimal() or len(offset_text) > 18:
         raise ValueError("表示位置が不正です。")
-    if mode not in dict(COLUMNS):
+    if mode != "rrf" and mode not in dict(COLUMNS):
         raise ValueError("検索方法が不正です。")
     rankings = cache.get(params.get("result", ""))
     if mode not in rankings:
@@ -119,7 +201,7 @@ def more_results(conn: psycopg.Connection, cache: ResultCache, params: dict[str,
         raise ValueError("表示位置が範囲外です。")
     next_offset = min(offset + LIMIT, len(found))
     cards = load_cards(conn, found[offset:next_offset]) if offset < next_offset else []
-    return {"html": "".join(render_card(card, source=cache.source(params["result"])) for card in cards),
+    return {"html": "".join(render_card(card, **cache.filters(params["result"])) for card in cards),
             "next_offset": next_offset, "total": len(found)}
 
 
@@ -194,79 +276,150 @@ def render_tweet(tweet: dict) -> str:
             f'<p>{e(tweet["content"])}</p>' + (f'<div class="media">{items}</div>' if items else ""))
 
 
-def render_card(card: dict, *, source: str = "all") -> str:
+def render_card(card: dict, *, source: str = "all", ocr: str = "", tags: str = "") -> str:
     liked, *quoted = card["chain"]
     link_params = {"similar": liked["id"]}
     if source != "all":
         link_params["source"] = source
+    link_params.update({key: value for key, value in (("ocr", ocr), ("tags", tags)) if value})
     link = "/?" + urlencode(link_params)
     thread = "".join(f'<div class="thread">{render_tweet(t)}</div>' for t in card["thread"])
     quotes = "".join(f"<blockquote>{render_tweet(t)}</blockquote>" for t in quoted)
-    return f'<article>{thread}{render_tweet(liked)}{quotes}<a href="{link}">似たツイート</a></article>'
+    return f'<article>{thread}{render_tweet(liked)}{quotes}<a class="similar" href="{link}">似たツイート</a> <button type="button" class="detail">詳細</button></article>'
 
 
-def render_column(conn: psycopg.Connection, title: str, find: Callable[[], list[int]],
-                  *, rankings: dict[str, list[int]] | None = None, mode: str = "", token: str = "", source: str = "all") -> str:
-    # 一つの方法が失敗しても（夜間の処理と重なった GPU のメモリ不足など）、ほかの列は表示する。
-    try:
-        found = list(dict.fromkeys(find()))
-        initial = load_cards(conn, found[:LIMIT])
-        cards = "".join(render_card(card, source=source) for card in initial) or "<p>見つかりませんでした。</p>"
-        if rankings is not None:
-            rankings[mode] = found
-    except Exception as e:
-        reason = str(e) if isinstance(e, GpuBusy) else f"検索に失敗しました: {type(e).__name__}: {e}"
-        cards = f"<p>{html.escape(reason)}</p>"
-        return f'<section><h2>{html.escape(title)}</h2><div class="cards">{cards}</div></section>'
+class SearchPending(RuntimeError):
+    pass
+
+
+def render_column(conn, title, found, mode, token, link_params):
+    initial = load_cards(conn, found[:LIMIT]) if found else []
+    cards = "".join(render_card(card, **link_params) for card in initial)
     offset = min(LIMIT, len(found))
     hidden = " hidden" if offset >= len(found) else ""
-    return (f'<section><h2>{html.escape(title)}</h2>'
-            f'<div data-result="{html.escape(token)}" data-mode="{html.escape(mode)}" data-offset="{offset}">'
-            f'<div class="cards">{cards}</div><footer>'
+    return (f'<section><h2>{title}</h2>'
+            f'<div data-result="{token}" data-mode="{mode}" data-offset="{offset}">'
+            f'<div class="cards">{cards or "<p>見つかりませんでした。</p>"}</div><footer>'
             f'<span class="count">{len(initial)}件表示 / 全{len(found)}件</span> '
             f'<button type="button" class="more"{hidden}>もっと表示</button>'
             f'<p class="error" role="status"></p></footer></div></section>')
 
 
-def render_page(conn: psycopg.Connection, params: dict[str, str],
-                encode_ruri: Callable[[str], list[float]], encode_qwen: Callable[[str], list[float]],
-                result_cache: ResultCache | None = None) -> str:
+def render_page(conn, params, encode_ruri, encode_qwen, result_cache=None):
     source = params.get("source", "all")
     root_condition(source)
     query = params.get("q", "").strip()
-    show_similar = not query and params.get("similar", "").isdigit()
-    heading, columns = "", ""
+    ocr, tags = (params.get(key, "").strip() for key in ("ocr", "tags"))
+    origin = params.get("similar", "") if not query else ""
+    if origin and (not origin.isascii() or not origin.isdecimal() or len(origin) > 19
+                   or int(origin) >= 2**63):
+        raise ValueError("ツイート ID が不正です。")
     cache = result_cache if result_cache is not None else ResultCache()
-    rankings: dict[str, list[int]] = {}
-    token = cache.add(rankings, source) if query or show_similar else ""
-    if show_similar:
-        origin = int(params["similar"])
-        heading = "".join(f"<h2>似たツイート</h2>{render_card(c, source=source)}" for c in load_cards(conn, [origin]))
-        # 全文検索とタグの検索は、起点にする検索語がないので使わない。
-        columns = "".join(render_column(conn, title, lambda mode=mode: similar(conn, origin, mode, source=source, candidates=None),
-                                        rankings=rankings, mode=mode, token=token, source=source)
-                          for mode, title in COLUMNS if mode in SIMILAR_MODES)
-    elif query:
-        columns = "".join(
-            render_column(conn, title, lambda mode=mode: search(
-                conn, query, mode, encode_ruri, encode_qwen, source=source, candidates=None),
-                          rankings=rankings, mode=mode, token=token, source=source)
-            for mode, title in COLUMNS)
-    options = "".join(f'<option value="{value}"' + (' selected' if source == value else '') + f'>{label}</option>'
-                      for value, label in (("all", "すべて"), ("likes", "いいね"), ("bookmarks", "ブックマーク")))
-    # 類似検索の画面で検索対象だけを変えたときは、同じ起点で検索し直す。
-    origin_input = f'<input type="hidden" name="similar" value="{origin}">' if show_similar else ""
+    filter_args = {"source": source, "ocr": ocr, "tags": tags}
+    eligible = ocr_filter(conn, ocr, source) if ocr else None
+    if tags:
+        tagged = set(search(conn, tags, "tags", encode_ruri, encode_qwen, source=source))
+        eligible = tagged if eligible is None else eligible & tagged
+
+    rankings, errors = {}, {}
+    pending = False
+    for mode, _ in sorted(COLUMNS, key=lambda column: column[0] not in ("fulltext", "tags")):
+        try:
+            if origin and mode in SIMILAR_MODES:
+                found = similar(conn, int(origin), mode, source=source, candidates=None)
+            elif query:
+                found = search(conn, query, mode, encode_ruri, encode_qwen, source=source, candidates=None)
+            else:
+                continue
+            rankings[mode] = list(dict.fromkeys(tweet for tweet in found if eligible is None or tweet in eligible))
+        except SearchPending:
+            pending = True
+        except GpuBusy as error:
+            errors[mode] = str(error)
+        except Exception as error:
+            errors[mode] = f"検索に失敗しました: {type(error).__name__}: {error}"
+    if pending and params.get("_fragment") == "1":
+        return '<main data-pending="true"></main>'
+    if not query and not origin and eligible is not None:
+        rankings["fulltext"] = sorted(eligible, reverse=True)
+    if rankings:
+        rankings["rrf"] = rrf(list(rankings.values()))
+    view = "compare" if params.get("view") == "compare" else "grid"
+    token = cache.add(rankings, source, ocr, tags) if rankings else ""
+    columns = ""
+    for mode, title in (("rrf", "統合結果"), *COLUMNS):
+        if mode in rankings:
+            columns += render_column(conn, title, rankings[mode], mode, token, filter_args)
+        elif mode in errors:
+            columns += f'<section data-mode="{mode}"><h2>{title}</h2><p>{html.escape(errors[mode])}</p></section>'
+    banner = ("検索モデルを準備中です。利用できる結果を表示しています。" if pending
+              else "一部の検索モデルを利用できません。" if errors else "")
+    if errors and not pending:
+        banner += " " + " ".join(dict.fromkeys(errors.values()))
+    heading = ""
+    if origin:
+        heading = "".join(f"<h2>似たツイート</h2>{render_card(card, **filter_args)}"
+                          for card in load_cards(conn, [int(origin)]))
+    selected = {"likes", "bookmarks"} if source == "all" else set(source.split(","))
+    chips = "".join(f'<label class="chip"><input type="checkbox" name="source" value="{value}"'
+                    f'{" checked" if value in selected else ""}>{label}</label>'
+                    for value, label in (("likes", "いいね"), ("bookmarks", "ブックマーク")))
+    e = html.escape
+    origin_input = f'<input type="hidden" name="similar" value="{origin}">' if origin else ""
+    results = (f'<main data-view="{view}" data-pending="{str(pending).lower()}">'
+               f'<p class="banner" role="status"{" hidden" if not banner else ""}>{e(banner)}</p>'
+               f'{heading}<div class="columns">{columns}</div></main>')
+    if params.get("_fragment") == "1":
+        return results
     return (f'<!doctype html><html lang="ja"><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width, initial-scale=1"><title>X の保存ツイート</title>'
-            f"<style>{STYLE}</style><form><input name=q value=\"{html.escape(query)}\" placeholder=\"検索\">"
-            f'<label>検索対象<select name="source">{options}</select></label>{origin_input}'
-            f"<button>検索</button></form>{heading}<div class=columns>{columns}</div><script>{SCRIPT}</script></html>")
+            f'<style>{STYLE}</style><h1>保存ツイート</h1><form><input name=q value="{e(query)}" aria-label="検索" placeholder="検索">'
+            f'<fieldset><legend>検索対象</legend>{chips}</fieldset>{origin_input}'
+            f'<label>OCR <input name="ocr" value="{e(ocr)}"></label>'
+            f'<label>PixAI タグ <input name="tags" value="{e(tags)}"></label>'
+            f'<input type="hidden" name="view" value="{view}"><button>検索</button></form>'
+            f'<button type="button" id="view">モデル比較</button>{results}'
+            f'<dialog aria-label="ツイート詳細"><button type="button" id="close">閉じる</button><div></div></dialog>'
+            f'<script>{SCRIPT}</script></html>')
 
 
 def serve(conn: psycopg.Connection, data_dir: Path, host: str, port: int,
           encode_ruri: Callable[[str], list[float]], encode_qwen: Callable[[str], list[float]]) -> None:
     media_dir = data_dir / "media"
     result_cache = ResultCache()
+
+    futures = OrderedDict()
+    executor = ThreadPoolExecutor(max_workers=1)
+
+    def infer(encoder, text):
+        try:
+            return encoder(text), None, ""
+        except GpuBusy as error:
+            return None, GpuBusy, str(error)
+        except Exception as error:
+            return None, RuntimeError, f"{type(error).__name__}: {error}"
+
+    def background(encoder):
+        def encode(text):
+            key = encoder, text
+            if key not in futures:
+                if len(futures) >= 64:
+                    oldest = next((job for job, future in futures.items() if future.done()), None)
+                    if oldest is None:
+                        raise GpuBusy("検索モデルの待ち行列が満杯です。")
+                    del futures[oldest]
+                futures[key] = executor.submit(infer, encoder, text)
+            futures.move_to_end(key)
+            future = futures[key]
+            if not future.done():
+                raise SearchPending()
+            values, failure, message = future.result()
+            if failure is not None:
+                raise failure(message)
+            return values
+        return encode
+
+    async_ruri, async_qwen = background(encode_ruri), background(encode_qwen)
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -307,8 +460,22 @@ def serve(conn: psycopg.Connection, data_dir: Path, host: str, port: int,
                 self.send_error(404)
                 return
             params = {k: v[0] for k, v in parse_qs(url.query, keep_blank_values=True).items()}
+            sources = parse_qs(url.query, keep_blank_values=True).get("source")
+            if sources:
+                params["source"] = ",".join(sources)
+            fragment = params.get("_fragment") == "1"
+            if not fragment:
+                for key, future in list(futures.items()):
+                    if future.done() and future.result()[1] is not None:
+                        del futures[key]
             try:
-                page = render_page(conn, params, encode_ruri, encode_qwen, result_cache).encode("utf-8")
+                root_condition(params.get("source", "all"))
+                query = params.get("q", "").strip()
+                jobs = ((encode_ruri, RURI_QUERY_PREFIX + query), (encode_qwen, query))
+                if fragment and query and any(key in futures and not futures[key].done() for key in jobs):
+                    page = b'<main data-pending="true"></main>'
+                else:
+                    page = render_page(conn, params, async_ruri, async_qwen, result_cache).encode("utf-8")
             except ValueError as e:
                 self.send_error(400, explain=str(e))
                 return
@@ -319,4 +486,8 @@ def serve(conn: psycopg.Connection, data_dir: Path, host: str, port: int,
             self.wfile.write(page)
 
     # 一度に一つの要求だけを処理する。モデルとデータベースの接続を要求の間で共有するため。
-    HTTPServer((host, port), Handler).serve_forever()
+    try:
+        with HTTPServer((host, port), Handler) as server:
+            server.serve_forever()
+    finally:
+        executor.shutdown(cancel_futures=True)

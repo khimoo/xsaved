@@ -20,12 +20,12 @@ def pg_socket_dir():
     root = tempfile.mkdtemp(prefix="xlpg", dir="/tmp")
     data = os.path.join(root, "data")
     subprocess.run(
-        [f"{bin_dir}/initdb", "-D", data, "-U", "postgres", "--auth=trust", "-E", "UTF8", "--locale=C.UTF-8"],
+        [f"{bin_dir}/initdb", "-D", data, "-U", "postgres", "--auth=trust", "--no-sync", "-E", "UTF8", "--locale=C.UTF-8"],
         check=True, capture_output=True,
     )
     subprocess.run(
         [f"{bin_dir}/pg_ctl", "-D", data, "-l", os.path.join(root, "log"), "-w",
-         "-o", f"-c listen_addresses='' -c unix_socket_directories={root}", "start"],
+         "-o", f"-F -c listen_addresses='' -c unix_socket_directories={root}", "start"],
         check=True, capture_output=True,
     )
     yield root

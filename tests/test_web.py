@@ -16,7 +16,7 @@ def test_page_shows_one_column_per_method_with_quotes_media_and_a_similar_link(c
                                                                                write_media):
     setup(conn, data_dir, write_meta, write_media)
     page = render_page(conn, {"q": "猫"}, lambda text: [1.0] + [0.0] * 767, lambda text: [1.0] + [0.0] * 2047)
-    assert page.count("<section>") == len(COLUMNS)
+    assert page.count("<section>") == len(COLUMNS) + 1
     assert "全文検索" in page and "Qwen（画像と動画）" in page
     # 埋め込みのない列は空になり、全文検索の列に結果が出る。
     assert "見つかりませんでした" in page
@@ -33,7 +33,7 @@ def test_a_failing_method_does_not_hide_the_other_columns(conn, data_dir, write_
         raise RuntimeError("out of GPU memory")
 
     page = render_page(conn, {"q": "猫"}, broken, broken)
-    assert page.count("検索に失敗しました: RuntimeError: out of GPU memory") == 3
+    assert "検索に失敗しました: RuntimeError: out of GPU memory" in page
     assert "猫の写真" in page
 
 
@@ -54,7 +54,7 @@ def test_busy_gpu_is_reported_without_hiding_fulltext(conn, data_dir, write_meta
 def test_similar_page_has_no_fulltext_column(conn, data_dir, write_meta, write_media):
     setup(conn, data_dir, write_meta, write_media)
     page = render_page(conn, {"similar": str(L)}, None, None)
-    assert page.count("<section>") == 3
+    assert page.count("<section>") == 4
     assert "全文検索" not in page
 
 
@@ -102,11 +102,11 @@ def test_cached_columns_load_only_slices_and_never_repeat_search(monkeypatch):
     cache = web.ResultCache()
     page = web.render_page(None, {"q": "猫"}, None, None, cache)
     token = re.search(r'data-result="([^"]+)"', page)[1]
-    assert searched == [(mode, None) for mode, _ in web.COLUMNS]
-    assert loaded == [ids[:20]] * len(web.COLUMNS)
-    assert page.count("<article>") == 20 * len(web.COLUMNS)
+    assert searched == [(mode, None) for mode in ("fulltext", "tags", "ruri", "qwen3vl-text", "qwen3vl-image")]
+    assert loaded == [ids[:20]] * (len(web.COLUMNS) + 1)
+    assert page.count("<article>") == 20 * (len(web.COLUMNS) + 1)
     assert f"card-{ids[20]}" not in page
-    assert "overflow-y: auto" in page
+    assert 'data-view="grid"' in page
     searched.clear()
     batches = [web.more_results(None, cache, {"result": token, "mode": "ruri", "offset": str(offset)})
                for offset in range(20, 125, 20)]
@@ -170,6 +170,10 @@ def test_more_http_returns_utf8_json_and_preserves_results_after_failure(monkeyp
     class Server(HTTPServer):
         def serve_forever(self):
             servers.append(self)
+            ready.set()
+            super().serve_forever()
+
+    ready = threading.Event()
 
     monkeypatch.setattr(web, "HTTPServer", Server)
     ids = list(range(L, L + 43))
@@ -188,10 +192,10 @@ def test_more_http_returns_utf8_json_and_preserves_results_after_failure(monkeyp
 
     monkeypatch.setattr(web, "search", find)
     monkeypatch.setattr(web, "load_cards", cards)
-    web.serve(None, tmp_path, "127.0.0.1", 0, None, None)
-    server = servers[0]
-    thread = threading.Thread(target=HTTPServer.serve_forever, args=(server,))
+    thread = threading.Thread(target=web.serve, args=(None, tmp_path, "127.0.0.1", 0, None, None), daemon=True)
     thread.start()
+    assert ready.wait(5)
+    server = servers[0]
     base = f"http://127.0.0.1:{server.server_port}"
 
     def get(path):
@@ -217,7 +221,7 @@ def test_more_http_returns_utf8_json_and_preserves_results_after_failure(monkeyp
         _, body = get(f"/more?result={token}&mode=ruri&offset=40")
         assert json.loads(body)["html"].count("<article>") == 3
         assert len(searches) == len(web.COLUMNS)
-        for suffix, status in ((f"result={token}&mode=rrf&offset=0", 400),
+        for suffix, status in ((f"result={token}&mode=unknown&offset=0", 400),
                                (f"result={token}&mode=ruri&offset=-1", 400),
                                (f"result={token}&mode=ruri&offset=44", 400),
                                (f"result={token}&mode=ruri&offset=no", 400),
@@ -256,6 +260,10 @@ def test_bookmark_http_selector_links_and_more_snapshot(conn, data_dir, monkeypa
     class Server(HTTPServer):
         def serve_forever(self):
             servers.append(self)
+            ready.set()
+            super().serve_forever()
+
+    ready = threading.Event()
 
     monkeypatch.setattr(web, "HTTPServer", Server)
     ids = list(range(L, L + 43))
@@ -263,17 +271,19 @@ def test_bookmark_http_selector_links_and_more_snapshot(conn, data_dir, monkeypa
         conn.execute("INSERT INTO tweets (id, liked, bookmarked, metadata, media_count, search_text)"
                      " VALUES (%s, false, true, '{\"content\":\"bookmark cat\"}', 0, 'cat')", (tweet_id,))
     encoded = []
+    release = threading.Event()
 
     def encode(size):
         def query(text):
+            assert release.wait(5)
             encoded.append(text)
             return [1.0] + [0.0] * (size - 1)
         return query
 
-    web.serve(conn, data_dir, "127.0.0.1", 0, encode(768), encode(2048))
-    server = servers[0]
-    thread = threading.Thread(target=HTTPServer.serve_forever, args=(server,))
+    thread = threading.Thread(target=web.serve, args=(conn, data_dir, "127.0.0.1", 0, encode(768), encode(2048)), daemon=True)
     thread.start()
+    assert ready.wait(5)
+    server = servers[0]
     base = f"http://127.0.0.1:{server.server_port}"
 
     def get(path):
@@ -282,29 +292,47 @@ def test_bookmark_http_selector_links_and_more_snapshot(conn, data_dir, monkeypa
 
     try:
         page = get("/?q=cat&source=bookmarks")
-        assert '<option value="bookmarks" selected>' in page
+        assert 'name="source" value="bookmarks" checked' in page
         assert 'name=q value="cat"' in page
         assert '検索対象' in page and '保存ツイート' in page
-        assert page.count("<article>") == 20
+        assert page.count("<article>") == 40
+        assert 'data-pending="true"' in page
+        assert "検索モデルを準備中" in page
         assert f'/?similar={L}&source=bookmarks' in page
         token = re.search(r'data-result="([^"]+)"', page)[1]
-        assert len(encoded) == 3
+        assert not encoded
+        release.set()
+        import time
+
+        for _ in range(50):
+            ready_page = get("/?q=cat&source=bookmarks&_fragment=1")
+            if 'data-pending="false"' in ready_page:
+                break
+            time.sleep(.01)
+        assert 'data-pending="false"' in ready_page
+        ready_token = re.search(r'data-result="([^"]+)"', ready_page)[1]
+        assert len(encoded) == 2
         conn.execute("UPDATE tweets SET bookmarked = false, liked = true")
         batch = json.loads(get(f"/more?result={token}&mode=fulltext&offset=20&source=likes"))
         assert batch["html"].count("<article>") == 20
         assert f'/?similar={ids[20]}&source=bookmarks' in batch["html"]
         assert batch["total"] == 43 and batch["next_offset"] == 40
-        assert len(encoded) == 3
-        empty = json.loads(get(f"/more?result={token}&mode=ruri&offset=0"))
+        assert len(encoded) == 2
+        empty = json.loads(get(f"/more?result={ready_token}&mode=ruri&offset=0"))
         assert empty == {"html": "", "next_offset": 0, "total": 0}
         for path in ("/?source=bad", "/?source=", "/?source=%E7%8C%AB", "/?q=cat&source=bad",
                      f"/?similar={L}&source=bad"):
             with pytest.raises(HTTPError) as error:
                 get(path)
             assert error.value.code == 400
-        assert len(encoded) == 3
+        assert len(encoded) == 2
+        conn.execute("UPDATE tweets SET search_text = 'cat', bookmarked = (id = %s), liked = (id <> %s)", (L, L))
+        both = get("/?q=cat&source=likes&source=bookmarks")
+        assert "全43件" in both
+        assert 'name="source" value="likes" checked' in both
+        assert 'name="source" value="bookmarks" checked' in both
         page = get(f"/?similar={L}&q=&source=bookmarks")
-        assert '<option value="bookmarks" selected>' in page
+        assert 'name="source" value="bookmarks" checked' in page
         assert f'name="similar" value="{L}"' in page
         assert 'name=q value=""' in page
         assert f'/?similar={L}&source=bookmarks' in page
@@ -334,13 +362,13 @@ def test_nonempty_query_returns_from_similar_to_regular_search(conn, data_dir, w
     ingest(conn, data_dir)
     page = render_page(conn, {"similar": str(L), "q": "new query", "source": "bookmarks"},
                        lambda _: [1.0] + [0.0] * 767, lambda _: [1.0] + [0.0] * 2047)
-    assert page.count("<section>") == len(COLUMNS)
+    assert page.count("<section>") == len(COLUMNS) + 1
     assert "全文検索" in page
     assert "new query</p>" in page
     assert '<h2>似たツイート</h2>' not in page
     assert 'type="hidden" name="similar"' not in page
     assert 'name=q value="new query"' in page
-    assert '<option value="bookmarks" selected>' in page
+    assert 'name="source" value="bookmarks" checked' in page
     assert f'/?similar={L}&source=bookmarks' in page
 
 
@@ -350,12 +378,12 @@ def test_empty_query_keeps_similar_when_source_changes(conn, data_dir, write_met
     for query in ("", "   "):
         for source in ("bookmarks", "likes", "all"):
             page = render_page(conn, {"similar": str(L), "q": query, "source": source}, None, None)
-            assert page.count("<section>") == 3
+            assert page.count("<section>") == 4
             assert "全文検索" not in page
             assert '<h2>似たツイート</h2>' in page
             assert "origin</p>" in page
             assert f'type="hidden" name="similar" value="{L}"' in page
-            assert f'<option value="{source}" selected>' in page
+            assert f'name="source" value="{source if source != "all" else "likes"}" checked' in page
 
 
 def test_tag_column_is_in_search_but_not_in_similar(conn, data_dir, write_meta, write_media):
@@ -367,8 +395,8 @@ def test_tag_column_is_in_search_but_not_in_similar(conn, data_dir, write_meta, 
     page = render_page(conn, {"q": "猫"}, broken, broken)
     assert "PixAI タグ（作品とキャラクター）" in page
     # タグの検索はモデルを使わないので、意味検索が失敗しても動く。
-    assert page.count("検索に失敗しました") == 3
-    assert "PixAI タグ" not in render_page(conn, {"similar": str(L)}, None, None)
+    assert "一部の検索モデルを利用できません" in page
+    assert "PixAI タグ（作品とキャラクター）" not in render_page(conn, {"similar": str(L)}, None, None)
 
 
 def test_serve_preload_runs_both_encoders_before_serving(conn, data_dir, monkeypatch):
@@ -405,3 +433,55 @@ def test_serve_preload_runs_both_encoders_before_serving(conn, data_dir, monkeyp
     assert embed.inference_device() == "cuda"
     monkeypatch.setenv("XSAVED_DEVICE", "cpu")
     assert embed.inference_device() == "cpu"
+
+
+def test_ocr_and_pixai_filters_intersect_without_encoders(conn, data_dir, write_meta, write_media):
+    setup(conn, data_dir, write_meta, write_media)
+    write_meta("bookmarks", L + 2, content="文字だけ別", count=1)
+    write_media(L + 2, 1, b"other")
+    ingest(conn, data_dir)
+    conn.execute("UPDATE images SET ocr_text = '看板'")
+    conn.execute("INSERT INTO image_tags (sha256, tag, category, prob)"
+                 " SELECT sha256, 'a_character', 'character', 0.9 FROM media WHERE tweet_id = %s", (L,))
+    page = render_page(conn, {"ocr": "看板", "tags": "character", "source": "likes,bookmarks"}, None, None)
+    assert "猫の写真" in page
+    assert "文字だけ別" not in page
+    assert "ocr=%E7%9C%8B%E6%9D%BF" in page and "tags=character" in page
+
+
+def test_query_models_release_lock_and_reuse_cached_vectors(tmp_path, monkeypatch):
+    import threading
+    from contextlib import closing
+
+    import pytest
+
+    from xsaved import embed
+
+    path = tmp_path / "gpu.lock"
+    path.touch()
+    released = threading.Event()
+    acquired = embed.hold_gpu_lock
+
+    class Handle:
+        def __init__(self, file):
+            self.file = file
+
+        def close(self):
+            self.file.close()
+            released.set()
+
+    class Model:
+        def encode(self, texts):
+            return [[1.0] for _ in texts]
+
+    monkeypatch.setattr(embed, "hold_gpu_lock", lambda path: Handle(acquired(path)))
+    monkeypatch.setattr(embed, "free_gpu", lambda: None)
+    models = embed.QueryModels(str(path), 0.2)
+    assert models.encode("ruri", "cat", Model) == (1.0,)
+    with pytest.raises(embed.GpuBusy):
+        acquired(path)
+    assert released.wait(5)
+    with closing(acquired(path)):
+        assert models.encode("ruri", "cat", pytest.fail) == (1.0,)
+        with pytest.raises(embed.GpuBusy):
+            models.encode("ruri", "dog", Model)

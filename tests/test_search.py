@@ -321,7 +321,7 @@ def test_candidate_limit_defaults_to_100_but_can_be_unlimited(conn):
     cache = ResultCache()
     page = render_page(conn, {"q": "猫"}, encode(768), encode(2048), cache)
     token = re.search(r'data-result="([^"]+)"', page)[1]
-    assert page.count("<article>") == 80
+    assert page.count("<article>") == 100
     assert len(encoded) == 3
     for mode in ("fulltext", "ruri", "qwen3vl-text", "qwen3vl-image"):
         shown = 20

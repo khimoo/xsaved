@@ -93,6 +93,14 @@ def fulltext(conn: psycopg.Connection, query: str, *, source: str = "all", candi
     return [tweet_id for (tweet_id,) in rows]
 
 
+def ocr_filter(conn: psycopg.Connection, query: str, source: str) -> set[int]:
+    owners = chain_owners(load_chains(conn, source=source)[1])
+    media = media_owners(conn, owners)
+    return {tweet for (sha,) in conn.execute(
+        "SELECT sha256 FROM images WHERE ocr_text ILIKE %s", (like_pattern(query),))
+        for tweet in media.get(sha, ())}
+
+
 def like_pattern(word: str) -> str:
     """word を含む文字列に当たる ILIKE のパターンを返す。word の中の % と _ はそのままの文字として扱う。"""
     escaped = word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")

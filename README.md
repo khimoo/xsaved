@@ -1,64 +1,67 @@
 # xsaved
 
-X でいいね・ブックマークしたツイートを、本文、画像、動画、引用元ごと手元に保存し、意味検索と似たツイートの検索をできるようにするツール。設計は [docs/design.md](docs/design.md) にある。
+X のいいねとブックマークを、本文・返信先・引用元・画像・動画とともに保存します。ブラウザから日本語の全文検索、意味検索、類似検索を使えます。
 
-## コマンド
+## 単一ノードで始める
 
-設定は環境変数で渡す。
+同じホストに PostgreSQL 17（pgvector と PGroonga 付き）、gallery-dl、Python 3.11 以降を用意します。DB とデータディレクトリを作成し、取得に使うブラウザで X にログインします。
 
-- `XSAVED_DATA_DIR`：データのディレクトリ。
-- `XSAVED_DATABASE_URL`：Postgres への接続文字列（psycopg の conninfo）。設定しなければ、libpq の `PG*` 環境変数が使われる。
-- `XSAVED_X_USER`：いいね欄を取得する X のユーザー名。
-- `XSAVED_COOKIES_FROM_BROWSER`：X のログイン状態を読むブラウザ。既定は `firefox`。
-- `XSAVED_GALLERY_DL`：gallery-dl の実行ファイル。既定は PATH の `gallery-dl`。
-- `XSAVED_PUBLISH`：gallery-dl の終了直後と `ingest` の直前に、データを別ホストへ送るコマンド。コマンドは `XSAVED_DATA_DIR` を環境変数から読み、引数は受け取らない。失敗すると、取得結果の記録や取り込みに進まず、取得したファイルは手元に残る。
-- `XSAVED_UNPUBLISH`：`delete` で、写しのファイルを先に消すコマンド。標準入力で `XSAVED_DATA_DIR` からの相対パスを 1 行に 1 件受け取る。区切りは `/` で、末尾にも改行が付く。失敗すると手元のファイルと DB の行は残る。
-- `XSAVED_GPU_LOCK`：`xsaved embed`、`xsaved tag`、`xsaved frames` が排他ロックを取るファイル。設定すると、同じファイルを指すほかの実行と順番に GPU を使う。ファイルは読み取りで開くので、あらかじめ作っておく。設定しなければロックを取らない。`search` と `serve` は、モデルを読み込むときにロックを待たずに試し、取れなければモデルを使う検索をせずに失敗する。取れたら、終了するまでロックを持つ。
+`~/.config/xsaved/config.toml` の例です。
 
-```
-python -m xsaved migrate               スキーマを適用する
-python -m xsaved sync                  いいね欄とブックマーク欄の新しい分と、まだ辿っていない返信先と引用元を取得して登録する
-python -m xsaved fetch likes           いいね欄を、いいねで取得済みのツイートが 20 件続くまで取得する
-python -m xsaved fetch bookmarks       ブックマーク欄を、ブックマークで取得済みのツイートが 20 件続くまで取得する
-python -m xsaved fetch quotes          引用元を取得し直して、その先の引用を辿る
-python -m xsaved fetch replies         保存した返信の返信先を、ルートまで取得して登録する。取得できなかった返信先は記録し、`retry` まで取り直さない
-python -m xsaved fetch likejs <path>   公式アーカイブの like.js にあるいいねのうち、未登録のものを取得する。--limit で件数を区切る。取得を試したものは記録し、取得できなかったものは `retry` まで取り直さない
-python -m xsaved ingest                gallery-dl が書き出したメタデータとメディアを DB に登録する。登録済みのファイルが欠けたか変わった場合は止まる。--accept-changed を付けると、手元のファイルに合わせて DB のメディア行を更新または削除する
-python -m xsaved retry                 取得できなかったいいね、返信先、引用元と、欠けたメディアを取得し直して登録する
-python -m xsaved delete <ID>...        保存ツイートを、引用元、返信先、メディア、メタデータごとローカルから削除する
-python -m xsaved status                処理が終わっていない件数と、最後の実行の結果を出す
-python -m xsaved ocr                   まだ読んでいない画像の文字を読む（CPU）
-python -m xsaved embed text            本文の埋め込みを、ないものと入力が変わったものについて計算する（GPU）
-python -m xsaved embed images          画像の埋め込みを同じように計算する（GPU）
-python -m xsaved tag                   まだかけていない画像に PixAI Tagger をかけ、作品とキャラクターのタグを付ける（GPU）
-python -m xsaved tag-names             別名をまだ持たないタグについて、別名を Danbooru から取得する
-python -m xsaved frames                動画からフレームを取り出し、粗い間隔から順に埋め込みとタグ付けをする（GPU）。すべての位置を終えるまで続ける
-python -m xsaved search <文章>          保存ツイートを検索する。--mode で rrf（既定）、ruri、qwen3vl-text、qwen3vl-image、fulltext、tags を選ぶ。tags は作品とキャラクターのタグで探し、rrf には入らない
-python -m xsaved similar <ID>          保存したツイートに似た保存ツイートを探す
-python -m xsaved serve                 検索と似たツイートの検索を、ブラウザから使う Web UI を http://127.0.0.1:8765/ で開く（--port で変える）。結果は検索方法ごとの列に並ぶ
+```toml
+database_url = "dbname=xsaved"
+data_dir = "/var/lib/xsaved"
+x_user = "your_x_handle"
+cookies_from_browser = "firefox"
+gpu_lock = "/var/lib/xsaved/gpu.lock"
+gpu_idle_seconds = 600
 ```
 
-いいねとブックマークの両方を「保存ツイート」と呼ぶ。`search` と `similar` の `--source` と、Web UI の「検索対象」で、`all`（すべて、既定）、`likes`（いいね）、`bookmarks`（ブックマーク）から選ぶ。
-両方に入っているツイートは、本文、メディア、OCR、ベクトルを共有する。X でいいねやブックマークを外しても、手元の保存は消さない。
+別の設定ファイルは `XSAVED_CONFIG` で指定できます。各キーは `XSAVED_` を付けた大文字の環境変数で上書きできます。相対パスの `data_dir` と `gpu_lock` は設定ファイルのディレクトリを基準にします。ロックファイルは先に作成してください。バッチと Web は同じファイルを指定します。
 
-ブックマーク欄の取得は、X が一覧で返す分で終わる。公式アーカイブにはブックマークが含まれないので、一覧に出ない古いブックマークは取得できていない（[TODO](TODO.md)）。
-
-Web UI の各列は独立してスクロールでき、「もっと表示」で20件ずつ追加する。全順位は検索時に保持するため、追加表示で検索やモデル計算は繰り返さない。古いページは結果が保持されなくなり、再検索が必要になる場合がある。
-
-`ocr`、`embed`、`tag`、`frames`、`search`、`serve` は、`ml` の追加の依存（ROCm 版の torch、sentence-transformers、RapidOCR、timm）を使う。uv が取得する Python と wheel を動かすため、FHS 環境の中で実行する。
-
-```
-uv run --extra ml python -m xsaved search "鶏肉の焼き方"
+```sh
+uv sync --no-dev
+uv run --no-dev xsaved migrate
+uv run --no-dev xsaved doctor
+uv run --no-dev xsaved sync
+uv run --no-dev xsaved serve
 ```
 
-## テスト
+ブラウザで http://127.0.0.1:8765/ を開きます。両方のソースチップを選ぶと、いいねとブックマークを合わせて検索します。OCR と PixAI タグの入力欄で結果を絞れます。`/` で検索欄、`j` / `k` でカード移動、`Enter` で詳細、`s` で類似検索、`v` で統合グリッドとモデル比較を切り替えます。
 
-テストは一時的な Postgres を起動して使う。pgvector と PGroonga を入れた Postgres の `bin` を `XSAVED_TEST_PG_BIN` で渡す。
+全文検索とタグ検索は推論なしで使えます。モデルを使う検索はバックグラウンドで準備し、GPU 使用中は利用可能な結果を表示します。推論が止まってから設定した時間が経つと、検索モデルをアンロードしてロックを解放します。
 
+## 定期処理
+
+- `xsaved sync` で新着とその返信先・引用元を取得します。
+- `xsaved ocr` で画像に含まれる文字を全文検索に加えます。
+- `xsaved embed text`、`xsaved embed images`、`xsaved frames` で意味検索用のベクトルを作ります。
+- `xsaved tag` と `xsaved tag-names` で PixAI タグと別名を登録します。
+- `xsaved doctor` で DB、拡張、Cookie、GPU、未処理・再取得件数を確認します。`xsaved retry` は取得失敗やメディア不足を再試行します。
+
+モデルや OCR を使う場合は、ROCm に対応する FHS 環境で `uv run --extra ml --no-dev xsaved …` と実行します。既存の CPU 用依存は `--extra ml-cpu` で導入できます。
+
+## 開発
+
+```sh
+nix develop
+pytest -q
+nix flake check
 ```
-pg=$(nix build --impure --no-link --print-out-paths --expr \
-  'let pkgs = (builtins.getFlake "nixpkgs").legacyPackages.x86_64-linux; in pkgs.postgresql_17.withPackages (p: [ p.pgvector p.pgroonga ])')
-py=$(nix build --impure --no-link --print-out-paths --expr \
-  'let pkgs = (builtins.getFlake "nixpkgs").legacyPackages.x86_64-linux; in pkgs.python3.withPackages (ps: [ ps.psycopg ps.pytest ])')
-XSAVED_TEST_PG_BIN=$pg/bin $py/bin/python -m pytest -q
+
+開発シェルは専用の一時ディレクトリと Unix ソケットを設定します。pytest は別の一時 DB を起動します。CLI を手動で試す場合は、シェル内で開発用 DB を起動します。
+
+```sh
+initdb -D "$XSAVED_DEV_ROOT/pg" -U postgres --auth=trust
+pg_ctl -D "$XSAVED_DEV_ROOT/pg" -l "$XSAVED_DEV_ROOT/postgres.log" \
+  -o "-c listen_addresses='' -c unix_socket_directories=$XSAVED_DEV_ROOT" -w start
+xsaved migrate
+xsaved serve
+pg_ctl -D "$XSAVED_DEV_ROOT/pg" -m fast -w stop
 ```
+
+## 任意の 2 ホスト構成
+
+取得ホストとデータを参照するホストが異なる場合は、`XSAVED_PUBLISH` に転送コマンドを設定します。取得直後と取り込み前に呼び出され、`XSAVED_DATA_DIR` を環境変数から読みます。`XSAVED_UNPUBLISH` は削除対象を先に参照ホストから消すコマンドです。標準入力からデータディレクトリ基準の相対パスを 1 行ずつ受け取ります。
+
+[設計](docs/design.md) · [既知の課題](TODO.md) · [MIT License](LICENSE)

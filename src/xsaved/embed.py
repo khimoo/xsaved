@@ -3,9 +3,12 @@ import gc
 import hashlib
 import os
 import sys
+from collections import OrderedDict
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
+from math import isfinite
 from pathlib import Path
+from threading import Lock, Timer
 
 import psycopg
 
@@ -372,3 +375,59 @@ def run_embed_images(conn: psycopg.Connection, data_dir: Path, *, acquire: Calla
         raise
     db.finish_run(conn, run_id)
     return done
+
+
+class QueryModels:
+    def __init__(self, lock_path: str | None, idle_seconds: float):
+        if not isfinite(idle_seconds) or idle_seconds <= 0:
+            raise ValueError("XSAVED_GPU_IDLE_SECONDS must be positive and finite")
+        self.lock_path = lock_path
+        self.idle_seconds = idle_seconds
+        self.models = {}
+        self.vectors = OrderedDict()
+        self.handle = None
+        self.mutex = Lock()
+        self.generation = 0
+        self.timer = None
+
+    def ruri(self, text):
+        return self.encode("ruri", text, lambda: resident(load_model(RURI)))
+
+    def qwen(self, text):
+        return self.encode("qwen", text, lambda: TextOnly(resident(load_qwen())))
+
+    def encode(self, name, text, loader):
+        key = name, text
+        with self.mutex:
+            if key in self.vectors:
+                self.vectors.move_to_end(key)
+                return self.vectors[key]
+            if self.handle is None:
+                self.handle = hold_gpu_lock(self.lock_path)
+            try:
+                if name not in self.models:
+                    self.models[name] = loader()
+                vector = tuple(float(value) for value in self.models[name].encode([text])[0])
+                self.vectors[key] = vector
+                if len(self.vectors) > 64:
+                    self.vectors.popitem(last=False)
+                return vector
+            finally:
+                if self.timer is not None:
+                    self.timer.cancel()
+                self.generation += 1
+                self.timer = Timer(self.idle_seconds, self.unload, (self.generation,))
+                self.timer.daemon = True
+                self.timer.start()
+
+    def unload(self, generation):
+        with self.mutex:
+            if generation != self.generation:
+                return
+            self.models.clear()
+            try:
+                free_gpu()
+            finally:
+                if self.handle is not None:
+                    self.handle.close()
+                    self.handle = None
