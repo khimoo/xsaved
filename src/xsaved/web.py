@@ -30,33 +30,223 @@ MAX_DEPTH = 10
 # 返信先はルートまで辿るので深さは制限しない。replies に輪ができていても再帰が止まるようにだけ上限を置く。
 REPLY_MAX_DEPTH = 10000
 
+MODEL_LABELS = dict(zip(
+    ("rrf", *(mode for mode, _ in COLUMNS)),
+    ("RRF", "ruri-v3", "VL-Text", "VL-Image", "PGroonga", "PixAI"),
+))
+ICONS = {
+    "search": '<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>',
+    "heart": '<path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0l-1 1-1-1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8Z"/>',
+    "bookmark": '<path d="M6 4h12v16l-6-4-6 4Z"/>',
+    "grid": '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/>'
+            '<rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+    "compare": '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16m6-16v16"/>',
+    "close": '<path d="m6 6 12 12M18 6 6 18"/>',
+    "detail": '<path d="M14 4h6v6m0-6-7 7M10 20H4v-6m0 6 7-7"/>',
+    "similar": '<path d="M12 3l2.4 6.6L21 12l-6.6 2.4L12 21l-2.4-6.6L3 12l6.6-2.4Z"/>',
+    "alert": '<path d="M12 3 2 21h20Z"/><path d="M12 9v4m0 4h.01"/>',
+    "link": '<path d="m10 13 4-4m-6 6-2 2a4 4 0 0 0 6 5l4-4a4 4 0 0 0 0-6m0-3 2-2a4 4 0 0 0-6-5L8 6a4 4 0 0 0 0 6"/>',
+}
+
+
+def icon(name: str) -> str:
+    return ('<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+            f'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">{ICONS[name]}</svg>')
+
+
 STYLE = """
-@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans&family=JetBrains+Mono&family=Noto+Sans+JP&display=swap');
-:root { color-scheme: dark; background: #0F172A; color: #e2e8f0; font-family: "IBM Plex Sans", "Noto Sans JP", sans-serif; }
-body { max-width: 110rem; margin: auto; padding: clamp(1rem, 3vw, 3rem); }
-form, fieldset { display: flex; gap: .75rem; flex-wrap: wrap; align-items: center; }
-form { margin-block: 1rem; }
-fieldset { border: 0; padding: 0; }
-legend { font-size: .85rem; }
-input, button, .chip { background: #1B2336; border: 1px solid #64748b; border-radius: .5rem; padding: .55rem; color: inherit; }
+:root {
+  color-scheme: dark;
+  --bg: #0F172A;
+  --surface: #1B2336;
+  --surface-hover: #202C43;
+  --surface-elevated: #1C2740;
+  --border: rgba(148, 163, 184, 0.14);
+  --border-strong: rgba(148, 163, 184, 0.28);
+  --fg: #F1F5F9;
+  --fg-muted: #94A3B8;
+  --fg-dim: #64748B;
+  --accent: #22C55E;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "IBM Plex Sans", "Noto Sans JP", system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+button, input { font: inherit; color: inherit; }
 button, .chip { cursor: pointer; }
-button:hover, .chip:has(:checked) { border-color: #22C55E; }
-:focus-visible, article.selected { outline: 2px solid #22C55E; outline-offset: 3px; }
-a { color: #22C55E; }
-.columns { margin-top: 1rem; }
-[data-view=grid] section:has([data-mode]:not([data-mode=rrf])), [data-view=grid] section[data-mode],
-[data-view=compare] section:has([data-mode=rrf]) { display: none; }
-[data-view=grid] .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr)); gap: 1rem; }
-[data-view=compare] .columns { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(18rem, 1fr); gap: 1rem; overflow-x: auto; padding: .4rem; }
-article, .banner { background: #1B2336; border-radius: .75rem; padding: 1rem; margin-bottom: .6rem; overflow-wrap: anywhere; }
-.banner { border-left: .25rem solid #fbbf24; }
-footer, header { color: #b9c5d7; font-family: "JetBrains Mono", "Noto Sans JP", monospace; font-size: .85rem; }
-blockquote, .thread { border-left: 2px solid #64748b; margin: .5rem 0; padding-left: .8rem; }
-.media { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(8rem, 100%), 1fr)); gap: .4rem; }
-.media img, .media video { width: 100%; border-radius: .4rem; }
+button:disabled { cursor: wait; }
+button, a, input, label { -webkit-tap-highlight-color: transparent; }
+a { color: inherit; text-decoration: none; }
+a:hover { color: #86efac; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+svg { width: 1rem; height: 1rem; flex-shrink: 0; vertical-align: middle; }
 p { white-space: pre-wrap; }
-dialog { position: fixed; inset: 0 0 0 auto; margin: 0; width: min(38rem, 90vw); max-height: 100%; height: 100%; background: #0F172A; border: 0; }
-dialog::backdrop { background: #0009; }
+.shell, main, .shortcuts { width: min(100%, 1360px); margin-inline: auto; padding-inline: 24px; }
+.topbar {
+  position: sticky; top: 0; z-index: 30;
+  background: #0F172Aeb; backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--border);
+}
+.search-row, .model-row, .search-box, .sources, .view-switch, .model-tabs, .refinements {
+  display: flex; align-items: center;
+}
+.search-row { min-height: 56px; gap: 16px; }
+.brand, .model-tabs, .count, .tweet-meta, kbd {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+.brand { font-size: 15px; font-weight: 600; }
+.search-box {
+  flex: 1; min-width: 0; max-width: 672px; margin-inline: auto; min-height: 40px;
+  gap: 8px; padding-inline: 12px; border-radius: 12px;
+  background: var(--surface); border: 1px solid var(--border-strong); color: var(--fg-muted);
+}
+.search-box:focus-within {
+  border-color: #22c55eb3; box-shadow: 0 0 0 2px #22c55e33;
+}
+.search-box input, .refinements input {
+  background: transparent; border: 0; width: 100%; min-width: 0; color: var(--fg); font-size: 14px;
+}
+.search-box input:focus { outline: none; }
+.icon-toggle, .model-tabs button, .detail, .similar, .more, .reset {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  border: 0; border-radius: 8px; background: transparent; color: var(--fg-muted);
+  padding: 6px 8px; white-space: nowrap;
+  transition: color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+.icon-toggle:hover, .model-tabs button:hover, .detail:hover, .similar:hover, .more:hover, .reset:hover {
+  color: var(--fg); background: rgba(148, 163, 184, 0.1);
+}
+.icon-toggle[aria-pressed=true], .chip:has(:checked), .model-tabs button[aria-pressed=true] {
+  color: #86efac; background: #22c55e2e; box-shadow: inset 0 0 0 1px #22c55e73;
+}
+.view-switch { background: var(--surface); border: 1px solid var(--border-strong); padding: 2px; border-radius: 12px; }
+.view-switch button { width: 32px; height: 32px; }
+.sources { gap: 4px; border-left: 1px solid var(--border-strong); padding-left: 8px; }
+.chip { font-size: 12px; position: relative; }
+.chip input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.chip:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.model-row { justify-content: space-between; gap: 12px; padding: 2px 0 10px; }
+.model-tabs { gap: 4px; overflow-x: auto; padding: 3px; scrollbar-width: none; }
+.model-tabs button { font-size: 12px; padding: 4px 10px; }
+.refinements { gap: 4px; }
+.refinements input { width: 8rem; padding: 4px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); font-size: 12px; }
+.warmup-bar {
+  position: absolute; bottom: 0; left: 0; right: 0; height: 2px;
+  background: linear-gradient(90deg, transparent 0%, #F59E0B 45%, #FBBF24 55%, transparent 100%);
+  background-size: 200% 100%; animation: sweep 1.6s linear infinite;
+}
+@keyframes sweep {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}
+body:not(:has(main[data-pending=true])) .warmup-bar { display: none; }
+main { flex: 1; padding-block: 24px; }
+.banner {
+  display: flex; align-items: start; gap: 8px;
+  margin: 0 0 24px; padding: 12px 16px;
+  border: 1px solid #fbbf2440; border-radius: 12px;
+  background: #fbbf2414; color: #fde68a; font-size: 13px;
+}
+.banner[data-state=degraded] { background: #fb923c14; color: #fed7aa; border-color: #fb923c40; }
+.columns > section[hidden] { display: none; }
+h2 { margin: 0; font-size: 14px; font-weight: 500; }
+[data-view=grid] .columns h2 { position: absolute; clip-path: inset(50%); }
+[data-view=grid] .cards { columns: 3; column-gap: 20px; }
+[data-view=compare] .columns { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; align-items: start; }
+[data-view=compare] .columns > section {
+  min-width: 0; border: 1px solid var(--border); border-radius: 16px; background: #101727;
+}
+[data-view=compare] h2 { padding: 12px 16px; border-bottom: 1px solid var(--border); }
+[data-view=compare] h2::before {
+  content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 8px;
+  border-radius: 50%; background: var(--accent); vertical-align: middle;
+}
+[data-view=compare] .cards { padding: 12px; max-height: 65vh; overflow-y: auto; scrollbar-width: thin; }
+article {
+  position: relative; display: inline-block; width: 100%; overflow: hidden; overflow-wrap: anywhere;
+  margin-bottom: 20px; border-radius: 16px; background: var(--surface);
+  border: 1px solid var(--border); cursor: pointer;
+  transition: border-color 160ms ease, background-color 160ms ease, box-shadow 160ms ease;
+}
+article:not(:has(> .media)) { border-left: 2px solid #22c55e80; }
+article:hover { background: var(--surface-hover); border-color: var(--border-strong); }
+article.selected { border-color: #22c55ed9; box-shadow: 0 0 0 1px #22c55e73; }
+article > p, article > .tweet-meta, article > blockquote, article > .thread { margin-inline: 20px; }
+article p { font-size: 15px; line-height: 1.625; margin-block: 12px; }
+.tweet-meta { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--fg-muted); margin-block: 12px; }
+.tweet-meta a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tweet-meta time { flex-shrink: 0; }
+blockquote, .thread { border-left: 2px solid var(--border-strong); padding-left: 10px; margin: 10px 0; }
+.media { display: grid; gap: 4px; grid-template-columns: repeat(auto-fit, minmax(min(8rem, 100%), 1fr)); background: #080C16; }
+.media img, .media video { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; }
+[data-view=compare] article { margin-bottom: 12px; }
+[data-view=compare] article p { font-size: 13px; }
+article > .media + p, [data-view=compare] article > p {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden;
+}
+article > .media + p { font-size: 13px; -webkit-line-clamp: 2; }
+.hover-actions {
+  position: absolute; top: 10px; right: 10px; display: flex; gap: 4px;
+  opacity: 0; transform: translateY(2px);
+  transition: opacity 150ms ease, transform 150ms ease;
+}
+article:hover .hover-actions, article:focus-within .hover-actions, article.selected .hover-actions {
+  opacity: 1; transform: translateY(0);
+}
+.hover-actions > * { background: #0F172Ae8; color: var(--fg); border: 1px solid var(--border); }
+.hover-actions > *:hover { background: var(--accent); color: var(--bg); }
+.columns footer { padding: 8px 12px; color: var(--fg-muted); font-size: 12px; }
+.error:empty { display: none; }
+.empty { padding-block: 72px; text-align: center; color: var(--fg-muted); }
+.anchor { max-width: 672px; margin: 0 auto 24px; }
+.anchor h2 { margin-bottom: 8px; }
+.anchor article { border-color: #22c55e66; }
+.shortcuts { padding-block: 12px; color: var(--fg-muted); font-size: 12px; }
+.shortcuts span { display: inline-block; margin: 3px 12px 3px 0; }
+kbd { border: 1px solid var(--border-strong); border-radius: 4px; padding: 1px 4px; }
+dialog {
+  width: min(calc(100% - 24px), 1024px); max-width: none; max-height: 88dvh;
+  padding: 0; border: 1px solid var(--border-strong); border-radius: 16px;
+  background: var(--surface); color: var(--fg); box-shadow: 0 24px 48px #0008;
+}
+dialog::backdrop { background: #000c; backdrop-filter: blur(4px); }
+.inspector { display: grid; grid-template-columns: minmax(0, 62fr) minmax(0, 38fr); }
+.stage { display: grid; align-content: center; background: #080C16; padding: 20px; min-height: 240px; overflow: auto; max-height: 86dvh; }
+.stage img, .stage video { object-fit: contain; max-height: 72dvh; aspect-ratio: auto; }
+.stage p { margin: 0; overflow-wrap: anywhere; }
+.inspector-panel { display: flex; flex-direction: column; max-height: 86dvh; min-width: 0; border-left: 1px solid var(--border); }
+.inspector-header, .inspector-footer { display: flex; align-items: center; justify-content: space-between; padding: 12px 20px; }
+.inspector-header .tweet-meta { flex: 1; min-width: 0; margin: 0 8px 0 0; }
+.inspector-content { padding: 0 20px 16px; overflow-y: auto; overflow-wrap: anywhere; flex: 1; }
+.inspector-footer { border-top: 1px solid var(--border); }
+.inspector-footer .similar { background: var(--accent); color: var(--bg); font-size: 12px; font-weight: 600; }
+@media (max-width: 1279px) { [data-view=compare] .columns { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 1023px) { [data-view=grid] .cards { columns: 2; } }
+@media (max-width: 767px) {
+  .shell, main, .shortcuts { padding-inline: 16px; }
+  .search-row, .model-row { flex-wrap: wrap; gap: 6px; padding-block: 6px; }
+  .search-box { order: 1; flex-basis: 100%; max-width: none; }
+  .view-switch { margin-left: auto; }
+  .chip span { position: absolute; clip-path: inset(50%); width: 1px; overflow: hidden; }
+  [data-view=compare] .columns { grid-template-columns: 1fr; }
+  .inspector { grid-template-columns: 1fr; }
+  .stage { max-height: 42dvh; min-height: 0; }
+  .stage img, .stage video { max-height: 36dvh; }
+  .inspector-panel { max-height: 42dvh; border-left: 0; border-top: 1px solid var(--border); }
+}
+@media (max-width: 639px) { [data-view=grid] .cards { columns: 1; } }
+@media (hover: none) { .hover-actions { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
 """
 
 
@@ -91,19 +281,44 @@ document.querySelectorAll('[data-result]').forEach(pane => {
 }
 
 const form = document.querySelector('form');
-const view = document.querySelector('#view');
+const viewButtons = [...form.querySelectorAll('[data-show]')];
+const modelButtons = [...form.querySelectorAll('[data-model]')];
 const drawer = document.querySelector('dialog');
 let selected = null;
+let model = 'rrf';
 const main = () => document.querySelector('main');
 function updateView() {
     const compare = main().dataset.view === 'compare';
-    view.textContent = compare ? '統合グリッド' : 'モデル比較';
-    view.setAttribute('aria-pressed', String(compare));
+    const panes = [...main().querySelectorAll('.columns > section')];
+    for (const pane of panes) {
+        const mode = pane.querySelector('[data-mode]').dataset.mode;
+        pane.hidden = !compare && mode !== model;
+    }
+    for (const button of viewButtons) {
+        button.setAttribute('aria-pressed', String(button.dataset.show === main().dataset.view));
+    }
+    for (const button of modelButtons) {
+        button.setAttribute('aria-pressed', String(!compare && button.dataset.model === model));
+    }
     form.elements.view.value = main().dataset.view;
 }
-view.onclick = () => {
-    main().dataset.view = main().dataset.view === 'compare' ? 'grid' : 'compare';
+function showView(view) {
+    selected?.classList.remove('selected');
+    selected = null;
+    main().dataset.view = view;
     updateView();
+}
+for (const button of viewButtons) button.onclick = () => showView(button.dataset.show);
+for (const button of modelButtons) button.onclick = () => {
+    model = button.dataset.model;
+    showView('grid');
+};
+const clearSearch = form.querySelector('#clear-search');
+form.elements.q.addEventListener('input', () => clearSearch.hidden = !form.elements.q.value);
+clearSearch.onclick = () => {
+    form.elements.q.value = '';
+    clearSearch.hidden = true;
+    form.elements.q.focus();
 };
 form.addEventListener('change', event => {
     if (event.target.name !== 'source') return;
@@ -113,22 +328,50 @@ form.addEventListener('change', event => {
 });
 function detail(card) {
     const copy = card.cloneNode(true);
-    copy.querySelector('.detail').remove();
-    drawer.querySelector('div').replaceChildren(copy);
+    const body = drawer.querySelector('.inspector-content');
+    const stage = drawer.querySelector('.stage');
+    const author = copy.querySelector(':scope > .tweet-meta');
+    const text = copy.querySelector(':scope > p');
+    const media = copy.querySelector(':scope > .media');
+    const actions = copy.querySelector('.hover-actions');
+    drawer.querySelector('.inspector-header').prepend(author);
+    drawer.querySelector('.inspector-footer .similar').href = actions.querySelector('.similar').href;
+    actions.remove();
+    stage.replaceChildren(media || text);
+    body.replaceChildren(...copy.childNodes);
     drawer.showModal();
 }
 drawer.querySelector('#close').onclick = () => drawer.close();
-drawer.addEventListener('close', () => drawer.querySelector('div').replaceChildren());
+drawer.querySelector('#copy-url').onclick = async event => {
+    const button = event.currentTarget;
+    const status = drawer.querySelector('[role=status]');
+    try {
+        await navigator.clipboard.writeText(drawer.querySelector('.tweet-meta a').href);
+        status.textContent = 'コピーしました';
+    } catch {
+        status.textContent = 'コピーできませんでした';
+    }
+    button.focus();
+};
+drawer.addEventListener('click', event => {
+    if (event.target === drawer) drawer.close();
+});
+drawer.addEventListener('close', () => {
+    for (const selector of ['.stage', '.inspector-content', '[role=status]']) {
+        drawer.querySelector(selector).replaceChildren();
+    }
+    drawer.querySelector('.tweet-meta')?.remove();
+});
 document.addEventListener('click', event => {
-    const button = event.target.closest('main .detail');
-    if (button) detail(button.closest('article'));
+    const card = event.target.closest('main article');
+    if (card && (event.target.closest('.detail') || !event.target.closest('a, button, video'))) detail(card);
 });
 document.addEventListener('keydown', event => {
     if (event.altKey || event.ctrlKey || event.metaKey || drawer.open ||
         event.target.closest('input, textarea, button, a, video, [contenteditable]')) return;
     const cards = [...main().querySelectorAll('.columns article')].filter(card => card.offsetWidth);
     if (event.key === '/') form.elements.q.focus();
-    else if (event.key === 'v') view.click();
+    else if (event.key === 'v') showView(main().dataset.view === 'compare' ? 'grid' : 'compare');
     else if (['j', 'k'].includes(event.key) && cards.length) {
         const index = cards.indexOf(selected);
         selected?.classList.remove('selected');
@@ -154,9 +397,17 @@ async function updateResults() {
         }
         next.dataset.view = main().dataset.view;
         main().replaceWith(next);
+        for (const button of modelButtons) {
+            button.hidden = !next.querySelector('[data-mode="' + button.dataset.model + '"]');
+        }
+        if (!next.querySelector('[data-mode="' + model + '"]')) model = 'rrf';
         bindMore();
+        updateView();
     } catch {
-        main().querySelector('.banner').textContent = '検索結果の更新に失敗しました。検索をやり直してください。';
+        main().dataset.pending = 'false';
+        const banner = main().querySelector('.banner');
+        banner.dataset.state = 'degraded';
+        banner.querySelector('span').textContent = '検索結果の更新に失敗しました。検索をやり直してください。';
     }
 }
 bindMore();
@@ -272,8 +523,10 @@ def render_tweet(tweet: dict) -> str:
         else f'<a href="/media/{e(path)}"><img loading="lazy" src="/media/{e(path)}" alt=""></a>'
         for kind, path in tweet["media"]
     )
-    return (f'<header><a href="{url}">{e(tweet["nick"])} @{e(tweet["name"])}</a> {e(tweet["date"])}</header>'
-            f'<p>{e(tweet["content"])}</p>' + (f'<div class="media">{items}</div>' if items else ""))
+    return ((f'<div class="media">{items}</div>' if items else "")
+            + f'<p>{e(tweet["content"])}</p>'
+            + f'<header class="tweet-meta"><a href="{url}">{e(tweet["nick"])} @{e(tweet["name"])}</a>'
+              f'<time>{e(tweet["date"])}</time></header>')
 
 
 def render_card(card: dict, *, source: str = "all", ocr: str = "", tags: str = "") -> str:
@@ -285,7 +538,10 @@ def render_card(card: dict, *, source: str = "all", ocr: str = "", tags: str = "
     link = "/?" + urlencode(link_params)
     thread = "".join(f'<div class="thread">{render_tweet(t)}</div>' for t in card["thread"])
     quotes = "".join(f"<blockquote>{render_tweet(t)}</blockquote>" for t in quoted)
-    return f'<article>{thread}{render_tweet(liked)}{quotes}<a class="similar" href="{link}">似たツイート</a> <button type="button" class="detail">詳細</button></article>'
+    return (f'<article>{thread}{render_tweet(liked)}{quotes}<div class="hover-actions">'
+            f'<a class="similar" href="{link}" aria-label="似たツイート" title="似たツイート (s)">{icon("similar")}</a>'
+            f'<button type="button" class="detail" aria-label="詳細" title="詳細">{icon("detail")}</button>'
+            '</div></article>')
 
 
 class SearchPending(RuntimeError):
@@ -347,40 +603,71 @@ def render_page(conn, params, encode_ruri, encode_qwen, result_cache=None):
     view = "compare" if params.get("view") == "compare" else "grid"
     token = cache.add(rankings, source, ocr, tags) if rankings else ""
     columns = ""
+    model_buttons = ""
     for mode, title in (("rrf", "統合結果"), *COLUMNS):
         if mode in rankings:
             columns += render_column(conn, title, rankings[mode], mode, token, filter_args)
         elif mode in errors:
-            columns += f'<section data-mode="{mode}"><h2>{title}</h2><p>{html.escape(errors[mode])}</p></section>'
+            columns += (f'<section><h2>{title}</h2><div data-mode="{mode}" class="cards">'
+                        f'<p>{html.escape(errors[mode])}</p></div></section>')
+        model_buttons += (f'<button type="button" data-model="{mode}"'
+                          f'{" hidden" if mode not in rankings and mode not in errors else ""}'
+                          f' title="{title if mode in rankings or mode in errors else MODEL_LABELS[mode]}">'
+                          f'{MODEL_LABELS[mode]}</button>')
     banner = ("検索モデルを準備中です。利用できる結果を表示しています。" if pending
               else "一部の検索モデルを利用できません。" if errors else "")
     if errors and not pending:
         banner += " " + " ".join(dict.fromkeys(errors.values()))
     heading = ""
     if origin:
-        heading = "".join(f"<h2>似たツイート</h2>{render_card(card, **filter_args)}"
+        heading = "".join(f'<div class="anchor"><h2>似たツイート</h2>{render_card(card, **filter_args)}</div>'
                           for card in load_cards(conn, [int(origin)]))
     selected = {"likes", "bookmarks"} if source == "all" else set(source.split(","))
-    chips = "".join(f'<label class="chip"><input type="checkbox" name="source" value="{value}"'
-                    f'{" checked" if value in selected else ""}>{label}</label>'
-                    for value, label in (("likes", "いいね"), ("bookmarks", "ブックマーク")))
+    chips = "".join(f'<label class="chip icon-toggle"><input type="checkbox" name="source" value="{value}"'
+                    f'{" checked" if value in selected else ""}>{icon(glyph)}<span>{label}</span></label>'
+                    for value, label, glyph in (("likes", "いいね", "heart"), ("bookmarks", "ブックマーク", "bookmark")))
     e = html.escape
     origin_input = f'<input type="hidden" name="similar" value="{origin}">' if origin else ""
+    state = "warmup" if pending else "degraded"
+    empty = ('<div class="empty"><p>保存したツイートを検索</p></div>'
+             if not columns and not banner and not heading else "")
     results = (f'<main data-view="{view}" data-pending="{str(pending).lower()}">'
-               f'<p class="banner" role="status"{" hidden" if not banner else ""}>{e(banner)}</p>'
-               f'{heading}<div class="columns">{columns}</div></main>')
+               f'<div class="banner" data-state="{state}" role="status"{" hidden" if not banner else ""}>'
+               f'{icon("alert")}<span>{e(banner)}</span></div>'
+               f'{heading}<div class="columns">{columns}</div>{empty}</main>')
     if params.get("_fragment") == "1":
         return results
-    return (f'<!doctype html><html lang="ja"><meta charset="utf-8">'
+    return (f'<!doctype html><html lang="ja"><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width, initial-scale=1"><title>X の保存ツイート</title>'
-            f'<style>{STYLE}</style><h1>保存ツイート</h1><form><input name=q value="{e(query)}" aria-label="検索" placeholder="検索">'
-            f'<fieldset><legend>検索対象</legend>{chips}</fieldset>{origin_input}'
-            f'<label>OCR <input name="ocr" value="{e(ocr)}"></label>'
-            f'<label>PixAI タグ <input name="tags" value="{e(tags)}"></label>'
-            f'<input type="hidden" name="view" value="{view}"><button>検索</button></form>'
-            f'<button type="button" id="view">モデル比較</button>{results}'
-            f'<dialog aria-label="ツイート詳細"><button type="button" id="close">閉じる</button><div></div></dialog>'
-            f'<script>{SCRIPT}</script></html>')
+            f'<style>{STYLE}</style></head><body><header class="topbar"><div class="shell">'
+            f'<form role="search"><div class="search-row"><a class="brand" href="/">xsaved</a>'
+            f'<div class="search-box">{icon("search")}'
+            f'<input type="search" name="q" value="{e(query)}" aria-label="検索" placeholder="検索…" autocomplete="off">'
+            f'<button type="button" class="icon-toggle" id="clear-search" aria-label="検索語をクリア"'
+            f'{" hidden" if not query else ""}>{icon("close")}</button>'
+            f'<div class="sources" role="group" aria-label="保存元">{chips}</div></div>'
+            f'<div class="view-switch" role="group" aria-label="表示切替">'
+            f'<button type="button" class="icon-toggle" data-show="grid" aria-label="グリッド表示" title="グリッド (v)">{icon("grid")}</button>'
+            f'<button type="button" class="icon-toggle" data-show="compare" aria-label="モデル比較" title="モデル比較 (v)">{icon("compare")}</button>'
+            f'</div></div><div class="model-row">'
+            f'<div class="model-tabs" role="group" aria-label="検索モデル">{model_buttons}</div>'
+            f'<div class="refinements"><input name="ocr" aria-label="OCR" placeholder="OCR" value="{e(ocr)}">'
+            f'<input name="tags" aria-label="PixAI タグ" placeholder="PixAI タグ" value="{e(tags)}">'
+            f'<button class="icon-toggle" aria-label="検索を実行" title="検索を実行">{icon("search")}</button></div></div>'
+            f'{origin_input}<input type="hidden" name="view" value="{view}"></form>'
+            f'</div><div class="warmup-bar" aria-hidden="true"></div></header>{results}'
+            f'<footer class="shortcuts" aria-label="キーボードショートカット">'
+            f'<span><kbd>/</kbd> 検索</span><span><kbd>j</kbd> <kbd>k</kbd> 投稿を選択</span>'
+            f'<span><kbd>Enter</kbd> 詳細</span><span><kbd>s</kbd> 似たツイート</span>'
+            f'<span><kbd>v</kbd> 表示切替</span><span><kbd>Esc</kbd> 閉じる</span></footer>'
+            f'<dialog aria-label="ツイート詳細"><div class="inspector"><div class="stage"></div>'
+            f'<div class="inspector-panel"><header class="inspector-header">'
+            f'<button type="button" id="close" class="icon-toggle" aria-label="閉じる" autofocus>{icon("close")}</button></header>'
+            f'<div class="inspector-content"></div><footer class="inspector-footer">'
+            f'<a class="similar">{icon("similar")}似たツイート</a><span role="status"></span>'
+            f'<button type="button" id="copy-url" class="icon-toggle" aria-label="URL をコピー">{icon("link")}</button>'
+            f'</footer></div></div></dialog><script>{SCRIPT}</script></body></html>')
+
 
 
 def serve(conn: psycopg.Connection, data_dir: Path, host: str, port: int,

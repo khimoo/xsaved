@@ -293,8 +293,8 @@ def test_bookmark_http_selector_links_and_more_snapshot(conn, data_dir, monkeypa
     try:
         page = get("/?q=cat&source=bookmarks")
         assert 'name="source" value="bookmarks" checked' in page
-        assert 'name=q value="cat"' in page
-        assert '検索対象' in page and '保存ツイート' in page
+        assert 'name="q" value="cat"' in page
+        assert 'aria-label="保存元"' in page and '保存ツイート' in page
         assert page.count("<article>") == 40
         assert 'data-pending="true"' in page
         assert "検索モデルを準備中" in page
@@ -334,7 +334,7 @@ def test_bookmark_http_selector_links_and_more_snapshot(conn, data_dir, monkeypa
         page = get(f"/?similar={L}&q=&source=bookmarks")
         assert 'name="source" value="bookmarks" checked' in page
         assert f'name="similar" value="{L}"' in page
-        assert 'name=q value=""' in page
+        assert 'name="q" value=""' in page
         assert f'/?similar={L}&source=bookmarks' in page
         assert 'Number(' not in web.SCRIPT and 'parseInt(' not in web.SCRIPT
     finally:
@@ -367,7 +367,7 @@ def test_nonempty_query_returns_from_similar_to_regular_search(conn, data_dir, w
     assert "new query</p>" in page
     assert '<h2>似たツイート</h2>' not in page
     assert 'type="hidden" name="similar"' not in page
-    assert 'name=q value="new query"' in page
+    assert 'name="q" value="new query"' in page
     assert 'name="source" value="bookmarks" checked' in page
     assert f'/?similar={L}&source=bookmarks' in page
 
@@ -485,3 +485,62 @@ def test_query_models_release_lock_and_reuse_cached_vectors(tmp_path, monkeypatc
         assert models.encode("ruri", "cat", pytest.fail) == (1.0,)
         with pytest.raises(embed.GpuBusy):
             models.encode("ruri", "dog", Model)
+
+
+def test_browser_renders_dark_search_and_opens_detail(monkeypatch, tmp_path):
+    import os
+    import shutil
+    import subprocess
+
+    import pytest
+
+    from xsaved import web
+
+    browser = (os.environ.get("XSAVED_TEST_CHROMIUM") or shutil.which("chromium")
+               or shutil.which("google-chrome"))
+    if not browser:
+        pytest.skip("Chromium is required to check computed styles and keyboard interaction")
+
+    monkeypatch.setattr(web, "search", lambda *args, **kwargs: [L])
+    monkeypatch.setattr(web, "load_cards", lambda conn, ids: [{
+        "thread": [],
+        "chain": [{"id": L, "name": "author", "nick": "Author", "date": "",
+                   "content": "猫", "media": []}],
+    }])
+    page = render_page(None, {"q": "猫"}, None, None)
+    assert "<style>" in page
+    assert "<svg " in page
+    assert '<script src=' not in page
+
+    checks = """
+    const checks = [
+        getComputedStyle(document.body).backgroundColor === 'rgb(15, 23, 42)',
+        getComputedStyle(document.querySelector('article')).backgroundColor === 'rgb(27, 35, 54)',
+        getComputedStyle(document.querySelector('article')).getPropertyValue('--accent').trim() === '#22C55E',
+        getComputedStyle(document.querySelector('.topbar')).position === 'sticky',
+        getComputedStyle(document.querySelector('.cards')).columnCount === '3',
+        document.querySelectorAll('.sources input:checked').length === 2,
+        document.querySelectorAll('.columns section:not([hidden])').length === 1,
+    ];
+    document.querySelector('[data-show=compare]').click();
+    checks.push(document.querySelectorAll('.columns section:not([hidden])').length === 6);
+    document.querySelector('[data-model=fulltext]').click();
+    checks.push(document.querySelector('main').dataset.view === 'grid');
+    checks.push(!document.querySelector('[data-mode=fulltext]').closest('section').hidden);
+    document.body.dispatchEvent(new KeyboardEvent('keydown', {key: 'j', bubbles: true}));
+    document.body.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+    checks.push(document.querySelector('dialog').open);
+    checks.push(document.querySelector('.stage').textContent === '猫');
+    document.querySelector('#close').click();
+    checks.push(!document.querySelector('dialog').open);
+    document.body.dataset.testPassed = String(checks.every(Boolean));
+    """
+    page_file = tmp_path / "search.html"
+    page_file.write_text(page.replace("</body>", f"<script>{checks}</script></body>"), encoding="utf-8")
+    result = subprocess.run(
+        [browser, "--headless", "--disable-background-networking", "--no-first-run",
+         "--disable-gpu", "--window-size=1440,900", f"--user-data-dir={tmp_path / 'profile'}",
+         "--dump-dom", page_file.as_uri()],
+        capture_output=True, text=True, check=True, timeout=30,
+    )
+    assert 'data-test-passed="true"' in result.stdout
