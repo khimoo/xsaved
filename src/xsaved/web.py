@@ -219,7 +219,11 @@ dialog {
 }
 dialog::backdrop { background: #000c; backdrop-filter: blur(4px); }
 .inspector { display: grid; grid-template-columns: minmax(0, 62fr) minmax(0, 38fr); }
-.stage { display: grid; align-content: center; background: #080C16; padding: 20px; min-height: 240px; overflow: auto; max-height: 86dvh; }
+.inspector.text-only { grid-template-columns: 1fr; }
+.inspector.text-only .stage { display: none; }
+.inspector.text-only .inspector-panel { border-left: 0; }
+dialog:has(.inspector.text-only) { width: min(calc(100% - 24px), 640px); }
+.stage { display: grid; gap: 12px; align-content: center; background: #080C16; padding: 20px; min-height: 240px; overflow: auto; max-height: 86dvh; }
 .stage img, .stage video { object-fit: contain; max-height: 72dvh; aspect-ratio: auto; }
 .stage p { margin: 0; overflow-wrap: anywhere; }
 .inspector-panel { display: flex; flex-direction: column; max-height: 86dvh; min-width: 0; border-left: 1px solid var(--border); }
@@ -271,6 +275,12 @@ document.querySelectorAll('[data-result]').forEach(pane => {
             pane.dataset.offset = String(result.next_offset);
             count.textContent = cards.querySelectorAll('article').length + '件表示 / 全' + result.total + '件';
             button.hidden = result.next_offset >= result.total;
+            const currentUrl = new URL(location.href);
+            const currentLimit = Number(currentUrl.searchParams.get('limit') || 0);
+            if (result.next_offset > currentLimit) {
+                currentUrl.searchParams.set('limit', String(result.next_offset));
+                history.replaceState(null, '', currentUrl);
+            }
         } catch (failure) {
             error.textContent = failure.message + ' 再試行できます。';
         } finally {
@@ -328,16 +338,17 @@ form.addEventListener('change', event => {
 });
 function detail(card) {
     const copy = card.cloneNode(true);
+    const inspector = drawer.querySelector('.inspector');
     const body = drawer.querySelector('.inspector-content');
     const stage = drawer.querySelector('.stage');
     const author = copy.querySelector(':scope > .tweet-meta');
-    const text = copy.querySelector(':scope > p');
-    const media = copy.querySelector(':scope > .media');
+    const mediaBlocks = [...copy.querySelectorAll('.media')];
     const actions = copy.querySelector('.hover-actions');
     drawer.querySelector('.inspector-header').prepend(author);
     drawer.querySelector('.inspector-footer .similar').href = actions.querySelector('.similar').href;
     actions.remove();
-    stage.replaceChildren(media || text);
+    inspector.classList.toggle('text-only', mediaBlocks.length === 0);
+    stage.replaceChildren(...mediaBlocks);
     body.replaceChildren(...copy.childNodes);
     drawer.showModal();
 }
@@ -360,6 +371,7 @@ drawer.addEventListener('close', () => {
     for (const selector of ['.stage', '.inspector-content', '[role=status]']) {
         drawer.querySelector(selector).replaceChildren();
     }
+    drawer.querySelector('.inspector').classList.remove('text-only');
     drawer.querySelector('.tweet-meta')?.remove();
 });
 document.addEventListener('click', event => {
@@ -520,12 +532,12 @@ def render_tweet(tweet: dict) -> str:
     url = f"https://x.com/{e(tweet['name'])}/status/{tweet['id']}"
     items = "".join(
         f'<video controls preload="none" src="/media/{e(path)}"></video>' if kind == "video"
-        else f'<a href="/media/{e(path)}"><img loading="lazy" src="/media/{e(path)}" alt=""></a>'
+        else f'<a href="/media/{e(path)}" target="_blank" rel="noopener"><img loading="lazy" src="/media/{e(path)}" alt=""></a>'
         for kind, path in tweet["media"]
     )
     return ((f'<div class="media">{items}</div>' if items else "")
             + f'<p>{e(tweet["content"])}</p>'
-            + f'<header class="tweet-meta"><a href="{url}">{e(tweet["nick"])} @{e(tweet["name"])}</a>'
+            + f'<header class="tweet-meta"><a href="{url}" target="_blank" rel="noopener">{e(tweet["nick"])} @{e(tweet["name"])}</a>'
               f'<time>{e(tweet["date"])}</time></header>')
 
 
@@ -548,10 +560,10 @@ class SearchPending(RuntimeError):
     pass
 
 
-def render_column(conn, title, found, mode, token, link_params):
-    initial = load_cards(conn, found[:LIMIT]) if found else []
+def render_column(conn, title, found, mode, token, link_params, limit=LIMIT):
+    initial = load_cards(conn, found[:limit]) if found else []
     cards = "".join(render_card(card, **link_params) for card in initial)
-    offset = min(LIMIT, len(found))
+    offset = min(limit, len(found))
     hidden = " hidden" if offset >= len(found) else ""
     return (f'<section><h2>{title}</h2>'
             f'<div data-result="{token}" data-mode="{mode}" data-offset="{offset}">'
@@ -570,6 +582,9 @@ def render_page(conn, params, encode_ruri, encode_qwen, result_cache=None):
     if origin and (not origin.isascii() or not origin.isdecimal() or len(origin) > 19
                    or int(origin) >= 2**63):
         raise ValueError("ツイート ID が不正です。")
+    limit_text = params.get("limit", "")
+    limit = int(limit_text) if limit_text.isascii() and limit_text.isdecimal() and int(limit_text) > 0 else LIMIT
+    limit = min(limit, 500)
     cache = result_cache if result_cache is not None else ResultCache()
     filter_args = {"source": source, "ocr": ocr, "tags": tags}
     eligible = ocr_filter(conn, ocr, source) if ocr else None
@@ -606,7 +621,7 @@ def render_page(conn, params, encode_ruri, encode_qwen, result_cache=None):
     model_buttons = ""
     for mode, title in (("rrf", "統合結果"), *COLUMNS):
         if mode in rankings:
-            columns += render_column(conn, title, rankings[mode], mode, token, filter_args)
+            columns += render_column(conn, title, rankings[mode], mode, token, filter_args, limit=limit)
         elif mode in errors:
             columns += (f'<section><h2>{title}</h2><div data-mode="{mode}" class="cards">'
                         f'<p>{html.escape(errors[mode])}</p></div></section>')
