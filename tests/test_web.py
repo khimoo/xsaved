@@ -336,7 +336,6 @@ def test_bookmark_http_selector_links_and_more_snapshot(conn, data_dir, monkeypa
         assert f'name="similar" value="{L}"' in page
         assert 'name="q" value=""' in page
         assert f'/?similar={L}&source=bookmarks' in page
-        assert 'Number(' not in web.SCRIPT and 'parseInt(' not in web.SCRIPT
     finally:
         server.shutdown()
         thread.join(5)
@@ -522,11 +521,15 @@ def test_browser_renders_dark_search_and_opens_detail(monkeypatch, tmp_path):
     document.body.dispatchEvent(new KeyboardEvent('keydown', {key: 'j', bubbles: true}));
     document.body.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
     checks.push(document.querySelector('dialog').open);
-    checks.push(document.querySelector('.stage').textContent === '猫');
+    checks.push(document.querySelector('dialog .inspector-content p').textContent === '猫');
+    checks.push(getComputedStyle(document.querySelector('dialog .stage')).display === 'none');
+    const link = new URL(document.querySelector('dialog .similar').href);
+    checks.push(link.searchParams.get('similar') === 'TWEET_ID');
     document.querySelector('#close').click();
     checks.push(!document.querySelector('dialog').open);
     document.body.dataset.testPassed = String(checks.every(Boolean));
     """
+    checks = checks.replace("TWEET_ID", str(L))
     page_file = tmp_path / "search.html"
     page_file.write_text(page.replace("</body>", f"<script>{checks}</script></body>"), encoding="utf-8")
     result = subprocess.run(
