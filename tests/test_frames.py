@@ -53,7 +53,7 @@ def run(conn, data_dir, encode=lambda frames: [axis(0) for _ in frames], predict
 
     result = run_frames(conn, data_dir, FakeVideo, load_encoder, load_predictor,
                         model_label="qwen", tagger_label="pixai", release=lambda: loaded.append("release"), **kwargs)
-    return result, loaded
+    return (result.embedded, result.tagged, sorted(result.unreadable)), loaded
 
 
 def test_slot_count_takes_one_frame_a_second_between_4_and_64_frames():
@@ -89,7 +89,7 @@ def test_only_unreadable_frames_left_loads_no_model(conn, data_dir, write_meta, 
     monkeypatch.setattr(FakeVideo, "frame", lambda self, seconds: None)
     (embedded, tagged, unreadable), loaded = run(conn, data_dir, steps=(8, 4))
     assert (embedded, tagged) == (0, 0)
-    assert len(unreadable) == 6
+    assert len(unreadable) == 3
     assert loaded == []
 
 
@@ -102,8 +102,8 @@ def test_unreadable_frames_are_reported_and_retried(conn, data_dir, write_meta, 
     result = run_frames(conn, data_dir, opener, lambda: lambda frames: [axis(0) for _ in frames],
                         lambda: lambda frame: [], model_label="qwen", tagger_label="pixai", steps=(8,))
     sha = conn.execute("SELECT sha256 FROM videos WHERE duration = 20").fetchone()[0]
-    assert result[:2] == (4, 4)
-    assert result[2] == [(sha, 8), (sha, 8)]
+    assert (result.embedded, result.tagged) == (4, 4)
+    assert result.unreadable == {(sha, 8)}
     (embedded, tagged, unreadable), _ = run(conn, data_dir, steps=(8,))
     assert (embedded, tagged, unreadable) == (1, 1, [])
 

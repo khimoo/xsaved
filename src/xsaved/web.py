@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 import psycopg
 
-from .embed import GpuBusy, RURI_QUERY_PREFIX
+from .embed import RURI_QUERY_PREFIX
 from .ingest import root_condition
 from .search import SIMILAR_MODES, ocr_filter, rrf, search, similar
 
@@ -556,6 +556,10 @@ def render_card(card: dict, *, source: str = "all", ocr: str = "", tags: str = "
             '</div></article>')
 
 
+class SearchQueueFull(RuntimeError):
+    pass
+
+
 class SearchPending(RuntimeError):
     pass
 
@@ -605,7 +609,7 @@ def render_page(conn, params, encode_ruri, encode_qwen, result_cache=None):
             rankings[mode] = list(dict.fromkeys(tweet for tweet in found if eligible is None or tweet in eligible))
         except SearchPending:
             pending = True
-        except GpuBusy as error:
+        except SearchQueueFull as error:
             errors[mode] = str(error)
         except Exception as error:
             errors[mode] = f"検索に失敗しました: {type(error).__name__}: {error}"
@@ -696,8 +700,6 @@ def serve(conn: psycopg.Connection, data_dir: Path, host: str, port: int,
     def infer(encoder, text):
         try:
             return encoder(text), None, ""
-        except GpuBusy as error:
-            return None, GpuBusy, str(error)
         except Exception as error:
             return None, RuntimeError, f"{type(error).__name__}: {error}"
 
@@ -708,7 +710,7 @@ def serve(conn: psycopg.Connection, data_dir: Path, host: str, port: int,
                 if len(futures) >= 64:
                     oldest = next((job for job, future in futures.items() if future.done()), None)
                     if oldest is None:
-                        raise GpuBusy("検索モデルの待ち行列が満杯です。")
+                        raise SearchQueueFull("検索モデルの待ち行列が満杯です。")
                     del futures[oldest]
                 futures[key] = executor.submit(infer, encoder, text)
             futures.move_to_end(key)

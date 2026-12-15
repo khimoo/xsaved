@@ -43,7 +43,7 @@ def doctor() -> int:
     import subprocess
 
     from . import db
-    from .embed import GpuBusy, hold_gpu_lock, inference_device
+    from .embed import inference_device
 
     healthy = True
     try:
@@ -78,18 +78,7 @@ def doctor() -> int:
     healthy &= cookies_ok
 
     try:
-        print(f"GPU device: {inference_device()}")
+        print(f"Inference device: {inference_device()}")
     except (ImportError, OSError, RuntimeError):
-        print("GPU device: PyTorch unavailable")
-    try:
-        path = os.environ.get("XSAVED_GPU_LOCK")
-        handle = hold_gpu_lock(path or None)
-        if handle is not None:
-            handle.close()
-        print(f"GPU lock: {'available' if handle is not None else 'unconfigured'}")
-    except GpuBusy:
-        print("GPU lock: busy")
-    except OSError:
-        print("GPU lock: cannot open")
-        healthy = False
+        print("Inference device: PyTorch unavailable")
     return 0 if healthy else 1

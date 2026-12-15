@@ -4,9 +4,6 @@ from xsaved.embed import (
     RURI_DOCUMENT_PREFIX,
     embed_images,
     embed_tweets,
-    GpuBusy,
-    gpu_lock,
-    hold_gpu_lock,
     length_aware,
     truncate_tokens,
     tweet_inputs,
@@ -200,67 +197,6 @@ def test_truncate_tokens_cuts_at_a_token_boundary():
     assert truncate_tokens(Tokenizer(), inputs, 5) == {1: "abc", 2: "ab", 3: "ab"}
 
 
-def test_gpu_lock_waits_for_the_holder(tmp_path):
-    import fcntl
-    import threading
-
-    path = tmp_path / "gpu.lock"
-    path.touch()
-    acquired = threading.Event()
-
-    def other_run():
-        with gpu_lock(str(path)):
-            acquired.set()
-
-    with open(path) as holder:
-        fcntl.flock(holder, fcntl.LOCK_EX)
-        thread = threading.Thread(target=other_run)
-        thread.start()
-        # 先に取った側が持っている間は、待ち続ける。
-        assert not acquired.wait(0.5)
-    thread.join(5)
-    assert acquired.is_set()
-
-
-def test_search_gives_up_the_gpu_lock_while_embedding_holds_it_and_keeps_it_once_taken(tmp_path):
-    import threading
-
-    path = tmp_path / "gpu.lock"
-    path.touch()
-    with gpu_lock(str(path)):
-        with pytest.raises(GpuBusy):
-            hold_gpu_lock(str(path))
-    held = hold_gpu_lock(str(path))
-    acquired = threading.Event()
-
-    def nightly_embed():
-        with gpu_lock(str(path)):
-            acquired.set()
-
-    thread = threading.Thread(target=nightly_embed)
-    thread.start()
-    # 検索がモデルを載せている間は、後から始まった埋め込みが待つ。
-    assert not acquired.wait(0.5)
-    held.close()
-    thread.join(5)
-    assert acquired.is_set()
-
-
-def test_query_encoders_do_not_load_models_while_the_gpu_is_busy(tmp_path, monkeypatch):
-    from xsaved import cli, embed
-
-    path = tmp_path / "gpu.lock"
-    path.touch()
-    monkeypatch.setenv("XSAVED_GPU_LOCK", str(path))
-    loaded = []
-    monkeypatch.setattr(embed, "load_model", lambda model: loaded.append(model))
-    ruri, _ = cli.query_encoders()
-    with gpu_lock(str(path)):
-        with pytest.raises(GpuBusy):
-            ruri("猫")
-    assert loaded == []
-
-
 def test_text_vectors_are_removed_when_the_input_disappears(conn, data_dir, write_meta, write_media):
     write_meta("likes", L, content="", count=1)
     write_meta("likes", M, content="本文")
@@ -442,10 +378,7 @@ def test_cli_search_and_similar_source_options(conn, data_dir, write_meta, monke
 
 
 @pytest.mark.parametrize("args", [("embed", "text"), ("embed", "images"), ("tag",), ("ocr",), ("frames",)])
-def test_empty_compute_commands_skip_model_loads_and_gpu_lock(conn, data_dir, tmp_path, monkeypatch, args):
-    import fcntl
-    from concurrent.futures import ThreadPoolExecutor
-
+def test_empty_compute_commands_skip_model_loads(conn, data_dir, monkeypatch, args):
     from xsaved import cli, embed, ocr, tagger
 
     def unexpected(*args, **kwargs):
@@ -454,14 +387,7 @@ def test_empty_compute_commands_skip_model_loads_and_gpu_lock(conn, data_dir, tm
     for module, name in ((embed, "load_model"), (embed, "load_qwen"), (embed, "load_tokenizer"),
                          (tagger, "pixai_predictor"), (ocr, "rapidocr_reader")):
         monkeypatch.setattr(module, name, unexpected, raising=name != "load_tokenizer")
-    lock_path = tmp_path / "gpu.lock"
-    lock_path.touch()
-    monkeypatch.setenv("XSAVED_GPU_LOCK", str(lock_path))
-
-    with ThreadPoolExecutor(max_workers=1) as worker:
-        with lock_path.open() as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            assert worker.submit(cli.main, list(args)).result(timeout=3) == 0
+    assert cli.main(list(args)) == 0
 
 
 def test_embed_tweets_loads_encoder_once_for_pending_input(conn, data_dir, write_meta):
@@ -489,7 +415,7 @@ def test_query_encoders_reuse_the_vector_of_the_same_query(monkeypatch):
             calls.append(texts[0])
             return [[0.5, 0.25]]
 
-    monkeypatch.delenv("XSAVED_GPU_LOCK", raising=False)
+    monkeypatch.setenv("XSAVED_DEVICE", "cpu")
     monkeypatch.setattr(embed, "load_model", lambda model: Model())
     monkeypatch.setattr(embed, "load_qwen", lambda: None)
     monkeypatch.setattr(embed, "resident", lambda model: model)

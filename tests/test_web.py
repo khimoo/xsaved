@@ -37,16 +37,16 @@ def test_a_failing_method_does_not_hide_the_other_columns(conn, data_dir, write_
     assert "猫の写真" in page
 
 
-def test_busy_gpu_is_reported_without_hiding_fulltext(conn, data_dir, write_meta, write_media):
-    from xsaved.embed import GpuBusy
+def test_full_search_queue_is_reported_without_hiding_fulltext(conn, data_dir, write_meta, write_media):
+    from xsaved.web import SearchQueueFull
 
     setup(conn, data_dir, write_meta, write_media)
 
     def busy(text):
-        raise GpuBusy("GPU を使うほかの計算が終わるまで待つ")
+        raise SearchQueueFull("検索モデルの待ち行列が満杯です。")
 
     page = render_page(conn, {"q": "猫"}, busy, busy)
-    assert page.count("<p>GPU を使うほかの計算が終わるまで待つ</p>") == 3
+    assert page.count("<p>検索モデルの待ち行列が満杯です。</p>") == 3
     assert "検索に失敗しました" not in page
     assert "猫の写真" in page
 
@@ -449,42 +449,34 @@ def test_ocr_and_pixai_filters_intersect_without_encoders(conn, data_dir, write_
     assert "ocr=%E7%9C%8B%E6%9D%BF" in page and "tags=character" in page
 
 
-def test_query_models_release_lock_and_reuse_cached_vectors(tmp_path, monkeypatch):
+def test_query_models_unload_cpu_models_and_reuse_cached_vectors(monkeypatch):
     import threading
-    from contextlib import closing
-
-    import pytest
 
     from xsaved import embed
 
-    path = tmp_path / "gpu.lock"
-    path.touch()
     released = threading.Event()
-    acquired = embed.hold_gpu_lock
-
-    class Handle:
-        def __init__(self, file):
-            self.file = file
-
-        def close(self):
-            self.file.close()
-            released.set()
+    loads = []
 
     class Model:
+        def __init__(self):
+            loads.append(True)
+
         def encode(self, texts):
             return [[1.0] for _ in texts]
 
-    monkeypatch.setattr(embed, "hold_gpu_lock", lambda path: Handle(acquired(path)))
-    monkeypatch.setattr(embed, "free_gpu", lambda: None)
-    models = embed.QueryModels(str(path), 0.2)
+        def __del__(self):
+            released.set()
+
+    monkeypatch.setenv("XSAVED_DEVICE", "cpu")
+    models = embed.QueryModels(0.2)
     assert models.encode("ruri", "cat", Model) == (1.0,)
-    with pytest.raises(embed.GpuBusy):
-        acquired(path)
     assert released.wait(5)
-    with closing(acquired(path)):
-        assert models.encode("ruri", "cat", pytest.fail) == (1.0,)
-        with pytest.raises(embed.GpuBusy):
-            models.encode("ruri", "dog", Model)
+    assert models.encode("ruri", "cat", Model) == (1.0,)
+    assert loads == [True]
+    released.clear()
+    assert models.encode("ruri", "dog", Model) == (1.0,)
+    assert loads == [True, True]
+    assert released.wait(5)
 
 
 def test_browser_renders_dark_search_and_opens_detail(monkeypatch, tmp_path):

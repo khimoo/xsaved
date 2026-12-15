@@ -29,14 +29,12 @@
               export XSAVED_CONFIG=/dev/null
               export XSAVED_DATA_DIR="$XSAVED_DEV_ROOT/data"
               export XSAVED_DATABASE_URL="host=$XSAVED_DEV_ROOT user=postgres dbname=postgres"
-              export XSAVED_GPU_LOCK="$XSAVED_DEV_ROOT/gpu.lock"
               export XSAVED_GALLERY_DL="${pkgs.gallery-dl}/bin/gallery-dl"
               export UV_PROJECT_ENVIRONMENT="$XSAVED_CHECKOUT/.venv"
               for pg_var in ''${!PG@}; do unset "$pg_var"; done
               unset VIRTUAL_ENV PYTHONPATH XSAVED_X_USER XSAVED_COOKIES_FROM_BROWSER
               unset XSAVED_PUBLISH XSAVED_UNPUBLISH
               mkdir -p "$XSAVED_DATA_DIR"
-              touch "$XSAVED_GPU_LOCK"
             '';
           };
         });

@@ -74,7 +74,10 @@ def pixai_predictor() -> Predictor:
 
 
 def run_tagging(conn: psycopg.Connection, data_dir: Path, load_predictor: Callable[[], Predictor],
-                model: str | None = None, limit: int | None = None) -> int:
+                model: str | None = None, limit: int | None = None, *,
+                prepare: Callable = lambda path: path) -> int:
+    if limit == 0:
+        return 0
     model = model or label()
     run_id = db.start_run(conn, "tag")
     done = 0
@@ -82,14 +85,18 @@ def run_tagging(conn: psycopg.Connection, data_dir: Path, load_predictor: Callab
         images = conn.execute(
             "SELECT i.sha256, min(m.path) FROM images i JOIN media m USING (sha256)"
             " WHERE NOT EXISTS (SELECT 1 FROM image_taggings g WHERE g.sha256 = i.sha256 AND g.model = %s)"
-            " GROUP BY i.sha256 ORDER BY i.sha256 LIMIT %s",
-            (model, limit),
-        ).fetchall()
-        if images:
-            predict = load_predictor()
+            " GROUP BY i.sha256 ORDER BY i.sha256",
+            (model,),
+        )
+        predict = None
         # 一枚ずつ記録するので、途中で止めても次の実行は残りから始まる。
         for sha256, path in images:
-            tags = predict(data_dir / "media" / path)
+            image = prepare(data_dir / "media" / path)
+            if image is None:
+                continue
+            if predict is None:
+                predict = load_predictor()
+            tags = predict(image)
             with conn.transaction():
                 conn.execute("DELETE FROM image_tags WHERE sha256 = %s", (sha256,))
                 with conn.cursor() as cursor:
@@ -103,6 +110,8 @@ def run_tagging(conn: psycopg.Connection, data_dir: Path, load_predictor: Callab
                     (sha256, model),
                 )
             done += 1
+            if done == limit:
+                break
     except BaseException as e:
         db.finish_run(conn, run_id, error=f"{type(e).__name__}: {e}")
         raise

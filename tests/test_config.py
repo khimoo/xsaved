@@ -16,22 +16,18 @@ def test_config_resolves_relative_paths_and_environment_wins(tmp_path, monkeypat
     assert "XSAVED_DATA_DIR" not in os.environ
 
 
-def test_doctor_reports_database_extensions_and_queues(conn, tmp_path, monkeypatch, capsys):
+def test_doctor_reports_database_extensions_and_queues(conn, monkeypatch, capsys):
     import subprocess
 
-    from xsaved import cli, embed
+    from xsaved import cli
 
-    lock = tmp_path / "gpu.lock"
-    lock.touch()
-    monkeypatch.setenv("XSAVED_GPU_LOCK", str(lock))
+    monkeypatch.setenv("XSAVED_DEVICE", "cpu")
     monkeypatch.setenv("XSAVED_CONFIG", "/dev/null")
-    monkeypatch.setattr(embed, "inference_device", lambda: "cuda")
     monkeypatch.setattr(subprocess, "run", lambda args, **kwargs: subprocess.CompletedProcess(args, 0))
     conn.execute("INSERT INTO likejs_fetches (tweet_id, ok) VALUES (1, false)")
 
-    with embed.hold_gpu_lock(str(lock)):
-        assert cli.main(["doctor"]) == 0
+    assert cli.main(["doctor"]) == 0
     report = capsys.readouterr().out
     for line in ("Postgres: reachable", "vector:", "pgroonga:", "Cookie: bookmark request succeeded",
-                 "GPU device: cuda", "GPU lock: busy", "retry likes: 1", "images_without_ocr: 0"):
+                 "Inference device: cpu", "retry likes: 1", "images_without_ocr: 0"):
         assert line in report

@@ -1,8 +1,10 @@
 """動画から一定の間隔でフレームを取り出し、画像と同じように埋め込みとタグ付けをする。"""
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from itertools import chain, groupby
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
 
 import psycopg
 
@@ -22,8 +24,21 @@ class Video(Protocol):
 
 
 VideoOpener = Callable[[Path], Video]
-# 動画ごとに、sha256、ファイルのパス、長さ、位置の数、まだ計算していない位置。
-Work = list[tuple[str, str, float, int, list[int]]]
+FrameKey = tuple[str, int]
+
+
+class FrameSlot(NamedTuple):
+    key: FrameKey
+    path: str
+    seconds: float
+
+
+@dataclass
+class FrameResult:
+    embedded: int = 0
+    tagged: int = 0
+    completed: int = 0
+    unreadable: set[FrameKey] = field(default_factory=set)
 
 
 def slot_count(duration: float) -> int:
@@ -51,6 +66,8 @@ class OpenCvVideo:
         import cv2
         from PIL import Image
 
+        if not self.duration:
+            return None
         self.capture.set(cv2.CAP_PROP_POS_FRAMES, min(self.count - 1, int(seconds * self.fps)))
         ok, bgr = self.capture.read()
         return Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)) if ok else None
@@ -68,17 +85,22 @@ def probe_videos(conn: psycopg.Connection, data_dir: Path, open_video: VideoOpen
     return len(rows)
 
 
-def pending(conn: psycopg.Connection, step: int, done: set[tuple[str, int]]) -> Work:
-    """step 個おきの位置のうち done にないものを、新しいツイートに付いた動画から順に返す。"""
-    work = []
-    for sha256, path, duration, slots in conn.execute(
+def pending_steps(conn: psycopg.Connection, steps: tuple[int, ...], excluded: set[FrameKey]):
+    videos = conn.execute(
         "SELECT v.sha256, min(m.path), v.duration, v.slots FROM videos v JOIN media m USING (sha256)"
         " WHERE v.slots > 0 GROUP BY v.sha256 ORDER BY max(m.tweet_id) DESC, v.sha256"
-    ):
-        missing = [slot for slot in range(0, slots, step) if (sha256, slot) not in done]
-        if missing:
-            work.append((sha256, path, duration, slots, missing))
-    return work
+    ).fetchall()
+
+    def pending(step: int):
+        for sha256, path, duration, slots in videos:
+            for slot in range(0, slots, step):
+                key = sha256, slot
+                if key not in excluded:
+                    excluded.add(key)
+                    yield FrameSlot(key, path, slot_time(duration, slots, slot))
+
+    for step in steps:
+        yield pending(step)
 
 
 def frame_hash(model_label: str, sha256: str, slot: int) -> str:
@@ -94,89 +116,119 @@ def tagged_frames(conn: psycopg.Connection, model: str) -> set[tuple[str, int]]:
     return set(conn.execute("SELECT sha256, slot FROM frame_taggings WHERE model = %s", (model,)).fetchall())
 
 
-def each_frame(data_dir: Path, open_video: VideoOpener, work: Work, unreadable: list[tuple[str, int]]):
-    """work の位置のフレームを順に返す。読めなかった位置は unreadable に足す。"""
-    for sha256, path, duration, slots, missing in work:
+def read_frames(conn: psycopg.Connection, data_dir: Path, open_video: VideoOpener,
+                work: Iterable[FrameSlot], previous_failures: dict[FrameKey, bool], unreadable: set[FrameKey]):
+    for path, slots in groupby(work, key=lambda slot: slot.path):
         video = open_video(data_dir / "media" / path)
-        for slot in missing:
-            frame = video.frame(slot_time(duration, slots, slot))
+        for slot in slots:
+            frame = video.frame(slot.seconds)
             if frame is None:
-                unreadable.append((sha256, slot))
-            else:
-                yield sha256, slot, frame
+                unreadable.add(slot.key)
+                try:
+                    conn.execute(
+                        "INSERT INTO frame_read_failures (sha256, slot) VALUES (%s, %s)"
+                        " ON CONFLICT (sha256, slot) DO UPDATE SET failed_at = now()",
+                        slot.key,
+                    )
+                except psycopg.errors.ForeignKeyViolation:
+                    # 動画を持つ最後のツイートが読み込み中に削除された。
+                    pass
+                continue
+            if slot.key in previous_failures:
+                conn.execute("DELETE FROM frame_read_failures WHERE sha256 = %s AND slot = %s", slot.key)
+                del previous_failures[slot.key]
+            yield slot, frame
 
 
-def embed_frames(conn: psycopg.Connection, data_dir: Path, open_video: VideoOpener, load_encoder: Callable[[], Callable],
-                 model_label: str, work: Work, unreadable: list[tuple[str, int]]) -> tuple[int, bool]:
-    """埋め込んだ数と、モデルを読み込んだかを返す。モデルは読めたフレームが 1 枚でもあるときだけ読み込む。"""
-    done = 0
-    encode = None
-    # 一枚ずつ記録するので、途中で止めても次の実行は残りから始まる。
-    for sha256, slot, frame in each_frame(data_dir, open_video, work, unreadable):
-        if encode is None:
-            encode = load_encoder()
-        (vector,) = encode([frame])
-        try:
-            conn.execute(
-                "INSERT INTO frame_qwen (sha256, slot, embedding, model, input_hash) VALUES (%s, %s, %s::vector, %s, %s)"
-                " ON CONFLICT (sha256, slot) DO UPDATE SET embedding = EXCLUDED.embedding, model = EXCLUDED.model,"
-                " input_hash = EXCLUDED.input_hash, embedded_at = now()",
-                (sha256, slot, vector_literal(vector), model_label, frame_hash(model_label, sha256, slot)),
+def embed_frame(conn: psycopg.Connection, key: FrameKey, model_label: str, vector) -> None:
+    conn.execute(
+        "INSERT INTO frame_qwen (sha256, slot, embedding, model, input_hash) VALUES (%s, %s, %s::vector, %s, %s)"
+        " ON CONFLICT (sha256, slot) DO UPDATE SET embedding = EXCLUDED.embedding, model = EXCLUDED.model,"
+        " input_hash = EXCLUDED.input_hash, embedded_at = now()",
+        (*key, vector_literal(vector), model_label, frame_hash(model_label, *key)),
+    )
+
+
+def tag_frame(conn: psycopg.Connection, key: FrameKey, model: str, tags) -> None:
+    with conn.transaction():
+        conn.execute("DELETE FROM frame_taggings WHERE sha256 = %s AND slot = %s", key)
+        conn.execute("INSERT INTO frame_taggings (sha256, slot, model) VALUES (%s, %s, %s)", (*key, model))
+        with conn.cursor() as cursor:
+            cursor.executemany(
+                "INSERT INTO frame_tags (sha256, slot, tag, category, prob) VALUES (%s, %s, %s, %s, %s)",
+                [(*key, tag, category, prob) for category, tag, prob in tags],
             )
-        except psycopg.errors.ForeignKeyViolation:
-            # 計算の途中で、その動画を持つツイートが削除された。
-            continue
-        done += 1
-    return done, encode is not None
 
 
-def tag_frames(conn: psycopg.Connection, data_dir: Path, open_video: VideoOpener, load_predictor: Callable[[], Callable],
-               model: str, work: Work, unreadable: list[tuple[str, int]]) -> tuple[int, bool]:
-    """タグを付けた数と、タガーを読み込んだかを返す。"""
-    done = 0
+def embed_stage(conn, readable, embedded, tagged, model_label, load_encoder, release, limit, result):
+    to_tag = {}
+    encode = None
+    remaining = limit
+    for slot, frame in readable:
+        needs_embedding = slot.key not in embedded
+        if needs_embedding:
+            if encode is None:
+                encode = load_encoder()
+            (vector,) = encode([frame])
+            try:
+                embed_frame(conn, slot.key, model_label, vector)
+            except psycopg.errors.ForeignKeyViolation:
+                continue
+            result.embedded += 1
+            result.completed += 1
+        if slot.key not in tagged:
+            to_tag[slot] = needs_embedding
+        if remaining is not None:
+            remaining -= 1
+            if remaining == 0:
+                break
+    if encode is not None:
+        del encode
+        release()
+    return to_tag
+
+
+def tag_stage(conn, readable, to_tag, tagger_label, load_predictor, release, result):
     predict = None
-    for sha256, slot, frame in each_frame(data_dir, open_video, work, unreadable):
+    for slot, frame in readable:
         if predict is None:
             predict = load_predictor()
-        tags = predict(frame)
         try:
-            with conn.transaction():
-                # 前のモデルのタグは、記録ごと消える（frame_tags は frame_taggings に従って消える）。
-                conn.execute("DELETE FROM frame_taggings WHERE sha256 = %s AND slot = %s", (sha256, slot))
-                conn.execute("INSERT INTO frame_taggings (sha256, slot, model) VALUES (%s, %s, %s)",
-                             (sha256, slot, model))
-                with conn.cursor() as cursor:
-                    cursor.executemany(
-                        "INSERT INTO frame_tags (sha256, slot, tag, category, prob) VALUES (%s, %s, %s, %s, %s)",
-                        [(sha256, slot, tag, category, prob) for category, tag, prob in tags],
-                    )
+            tag_frame(conn, slot.key, tagger_label, predict(frame))
         except psycopg.errors.ForeignKeyViolation:
             continue
-        done += 1
-    return done, predict is not None
+        result.tagged += 1
+        if not to_tag[slot]:
+            result.completed += 1
+    if predict is not None:
+        del predict
+        release()
 
 
 def run_frames(conn: psycopg.Connection, data_dir: Path, open_video: VideoOpener,
                load_encoder: Callable[[], Callable], load_predictor: Callable[[], Callable],
                *, model_label: str, tagger_label: str, release: Callable[[], None] = lambda: None,
-               steps: tuple[int, ...] = STEPS) -> tuple[int, int, list[tuple[str, int]]]:
-    """動画のフレームを、粗い間隔の段階から順に埋め込み、タグを付ける。
-
-    段階ごとに、埋め込みのモデルとタガーを一つずつ読み込んで解放する。二つを同時に VRAM に載せると足りない。
-    埋め込んだ数、タグを付けた数、読めなかった位置を返す。
-    """
+               steps: tuple[int, ...] = STEPS, limit: int | None = None, defer_unreadable: bool = False) -> FrameResult:
+    result = FrameResult()
+    if limit == 0:
+        return result
     probe_videos(conn, data_dir, open_video)
-    embedded = tagged = 0
-    unreadable: list[tuple[str, int]] = []
-    for step in steps:
-        if work := pending(conn, step, embedded_frames(conn, model_label)):
-            done, loaded = embed_frames(conn, data_dir, open_video, load_encoder, model_label, work, unreadable)
-            embedded += done
-            if loaded:
-                release()
-        if work := pending(conn, step, tagged_frames(conn, tagger_label)):
-            done, loaded = tag_frames(conn, data_dir, open_video, load_predictor, tagger_label, work, unreadable)
-            tagged += done
-            if loaded:
-                release()
-    return embedded, tagged, unreadable
+    embedded, tagged = embedded_frames(conn, model_label), tagged_frames(conn, tagger_label)
+    previous_failures = {
+        (sha256, slot): recent for sha256, slot, recent in conn.execute(
+            "SELECT sha256, slot, failed_at > now() - interval '1 hour' FROM frame_read_failures"
+        )
+    }
+    excluded = embedded & tagged
+    if defer_unreadable:
+        excluded.update(key for key, recent in previous_failures.items() if recent)
+    stages = pending_steps(conn, steps, excluded)
+    if limit is not None:
+        stages = (chain.from_iterable(stages),)
+    for stage in stages:
+        readable = read_frames(conn, data_dir, open_video, stage, previous_failures, result.unreadable)
+        to_tag = embed_stage(conn, readable, embedded, tagged, model_label, load_encoder, release, limit, result)
+        readable.close()
+        readable = read_frames(conn, data_dir, open_video, to_tag, previous_failures, result.unreadable)
+        tag_stage(conn, readable, to_tag, tagger_label, load_predictor, release, result)
+    return result

@@ -1,14 +1,14 @@
-import fcntl
 import gc
 import hashlib
 import os
 import sys
 from collections import OrderedDict
-from collections.abc import Callable, Iterator, Sequence
-from contextlib import ExitStack, contextmanager
+from collections.abc import Callable, Sequence
+from itertools import islice
 from math import isfinite
 from pathlib import Path
 from threading import Lock, Timer
+from typing import NamedTuple
 
 import psycopg
 
@@ -57,6 +57,7 @@ def tweet_inputs(conn: psycopg.Connection) -> tuple[dict[int, str], dict[int, st
         LEFT JOIN media m ON m.tweet_id = t.id AND m.kind = 'photo'
         LEFT JOIN images i ON i.sha256 = m.sha256
         GROUP BY t.id
+        ORDER BY t.id
         """
     ):
         if text := "\n".join(part for part in (content, ocr) if part):
@@ -70,7 +71,7 @@ def truncate_tokens(tokenizer, inputs: dict[int, str], limit: int) -> dict[int, 
     """特殊トークンを含めて limit トークンに収まるよう、入力の文字列の末尾を切る。
 
     モデルに切らせず文字列を切るのは、入力のハッシュが実際の入力を表すようにするため。
-    上限を変えても、計算し直すのは上限を超えるツイートだけになる。
+    切り捨てた部分だけが変わったツイートのベクトルは再利用できる。
     """
     keep = limit - tokenizer.num_special_tokens_to_add()
     tweet_ids = list(inputs)
@@ -83,15 +84,29 @@ def truncate_tokens(tokenizer, inputs: dict[int, str], limit: int) -> dict[int, 
     return truncated
 
 
+class TextInput(NamedTuple):
+    tweet_id: int
+    text: str
+    digest: str
+
+
+def stored_text_inputs(conn: psycopg.Connection, table: str, tweet_ids: Sequence[int]) -> dict[int, str]:
+    # 入力が消えたツイートが古いベクトルで検索に出続けないようにする。
+    conn.execute(f"DELETE FROM {table} WHERE NOT (tweet_id = ANY(%s))", (list(tweet_ids),))
+    return dict(conn.execute(f"SELECT tweet_id, input_hash FROM {table}").fetchall())
+
+
 def embed_tweets(conn: psycopg.Connection, table: str, model_label: str, inputs: dict[int, str],
                  load_encoder: Callable[[], Encoder], batch_size: int = 32) -> tuple[int, list[int]]:
-    """入力が変わったツイートを埋め込み、計算できた件数と、ベクトルが None だったツイートを返す。"""
-    # 下の INSERT は入力のあるツイートしか更新しないので、入力がなくなったツイートのベクトルをここで消す。
-    # 残すと、本文がなくなったツイートや連鎖から外れたツイートが、古いベクトルで検索に出続ける。
-    conn.execute(f"DELETE FROM {table} WHERE NOT (tweet_id = ANY(%s))", (list(inputs),))
-    stored = dict(conn.execute(f"SELECT tweet_id, input_hash FROM {table}").fetchall())
-    todo = [(t, text, input_hash(model_label, text)) for t, text in inputs.items()]
-    todo = [item for item in todo if stored.get(item[0]) != item[2]]
+    stored = stored_text_inputs(conn, table, list(inputs))
+    pending = [TextInput(t, text, input_hash(model_label, text)) for t, text in inputs.items()]
+    return write_text_embeddings(conn, table, model_label,
+                                 [item for item in pending if item.digest != stored.get(item.tweet_id)],
+                                 load_encoder, batch_size)
+
+
+def write_text_embeddings(conn: psycopg.Connection, table: str, model_label: str, todo: list[TextInput],
+                          load_encoder: Callable[[], Encoder], batch_size: int) -> tuple[int, list[int]]:
     if not todo:
         return 0, []
     encode = load_encoder()
@@ -113,22 +128,40 @@ def embed_tweets(conn: psycopg.Connection, table: str, model_label: str, inputs:
     return done, failed
 
 
+def read_image(path: Path):
+    from PIL import Image
+
+    try:
+        with Image.open(path) as image:
+            return image.copy()
+    except (OSError, Image.DecompressionBombError) as error:
+        print(f"could not read image {path.name}: {error}", file=sys.stderr)
+        return None
+
+
 def embed_images(conn: psycopg.Connection, data_dir: Path, model_label: str,
-                 load_encoder: Callable[[], Encoder]) -> int:
-    stored = dict(conn.execute("SELECT sha256, input_hash FROM image_qwen").fetchall())
+                 load_encoder: Callable[[], Encoder], *, limit: int | None = None,
+                 prepare: Callable = lambda path: path) -> int:
+    if limit == 0:
+        return 0
     images = conn.execute(
-        "SELECT i.sha256, min(m.path) FROM images i JOIN media m USING (sha256) GROUP BY i.sha256 ORDER BY i.sha256"
-    ).fetchall()
+        "SELECT i.sha256, min(m.path), e.input_hash FROM images i JOIN media m USING (sha256)"
+        " LEFT JOIN image_qwen e USING (sha256)"
+        " GROUP BY i.sha256, e.input_hash ORDER BY i.sha256"
+    )
     done = 0
     encode = None
     # 一枚ずつ記録するので、途中で止めても次の実行は残りから始まる。
-    for sha256, path in images:
+    for sha256, path, stored in images:
         digest = input_hash(model_label, sha256, str(IMAGE_SIDE))
-        if stored.get(sha256) == digest:
+        if stored == digest:
+            continue
+        image = prepare(data_dir / "media" / path)
+        if image is None:
             continue
         if encode is None:
             encode = load_encoder()
-        (vector,) = encode([data_dir / "media" / path])
+        (vector,) = encode([image])
         conn.execute(
             "INSERT INTO image_qwen (sha256, embedding, model, input_hash) VALUES (%s, %s::vector, %s, %s)"
             " ON CONFLICT (sha256) DO UPDATE SET embedding = EXCLUDED.embedding, model = EXCLUDED.model,"
@@ -136,6 +169,8 @@ def embed_images(conn: psycopg.Connection, data_dir: Path, model_label: str,
             (sha256, vector_literal(vector), model_label, digest),
         )
         done += 1
+        if done == limit:
+            break
     return done
 
 
@@ -181,61 +216,6 @@ def length_aware(model, limits: tuple[tuple[int, int], ...],
                 vectors[index] = vector
         return vectors
     return encode
-
-
-@contextmanager
-def gpu_lock(path: str | None) -> Iterator[None]:
-    """path のファイルに排他ロックを取り、GPU を使う計算を、ほかの実行と順番にする。
-
-    ほかのユーザーの実行や、手で始めた実行と同時にモデルを VRAM に載せると、どちらかが足りなくなる。
-    ロックファイルは読み取りで開くので、ほかのユーザーが作ったファイルでも使える。path が None なら何もしない。
-    """
-    if path is None:
-        yield
-        return
-    with open(path) as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            print(f"waiting for the GPU lock {path}", file=sys.stderr, flush=True)
-            fcntl.flock(lock, fcntl.LOCK_EX)
-        yield
-
-
-@contextmanager
-def lazy_gpu_lock(path: str | None) -> Iterator[Callable[[], None]]:
-    # 読み込み関数ごとに gpu_lock を取ると、ruri の後に Qwen を読む embed text は、同じファイルへの 2 回目の
-    # flock で自分の持つロックを待って止まる。
-    with ExitStack() as stack:
-        acquired = False
-
-        def acquire() -> None:
-            nonlocal acquired
-            if not acquired:
-                stack.enter_context(gpu_lock(path))
-                acquired = True
-
-        yield acquire
-
-
-class GpuBusy(RuntimeError):
-    pass
-
-
-def hold_gpu_lock(path: str | None):
-    """path のファイルの排他ロックを待たずに取り、開いたファイルを返す。呼び出し元は、閉じるまでロックを持つ。
-
-    ほかの実行がロックを持っていれば GpuBusy を投げる。path が None なら何もせず None を返す。
-    """
-    if path is None:
-        return None
-    lock = open(path)
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        lock.close()
-        raise GpuBusy("GPU を使うほかの計算（夜間の埋め込みなど）が終わるまで、モデルを使う検索はできません。") from None
-    return lock
 
 
 def inference_device() -> str:
@@ -302,13 +282,10 @@ class TextOnly:
         return self.model.encode([{"text": text} for text in texts], **kwargs)
 
 
-def free_gpu() -> None:
-    import gc
-
-    import torch
-
+def free_gpu(device: str | None = None) -> None:
     gc.collect()
-    if torch.cuda.is_available():
+    torch = sys.modules.get("torch")
+    if torch is not None and (device or inference_device()).startswith("cuda"):
         torch.cuda.empty_cache()
 
 
@@ -321,12 +298,67 @@ def shrink(source):
     return image
 
 
-def run_embed_text(
-    conn: psycopg.Connection, *, acquire: Callable[[], None] = lambda: None
-) -> tuple[tuple[int, list[int]], tuple[int, list[int]]]:
-    """ruri と Qwen3-VL-Embedding で本文を埋め込み、モデルごとに計算できた件数と、VRAM に収まらなかったツイートを返す。"""
+class TextWork(NamedTuple):
+    ruri: list[TextInput]
+    qwen: list[TextInput]
+    count: int
+
+
+def pending_text(conn: psycopg.Connection, limit: int | None) -> TextWork:
+    if limit == 0:
+        return TextWork([], [], 0)
+    ruri_inputs, qwen_inputs = tweet_inputs(conn)
+    stored_ruri = stored_text_inputs(conn, "tweet_ruri", list(ruri_inputs))
+    stored_qwen = stored_text_inputs(conn, "tweet_qwen", list(qwen_inputs))
+    ruri_label, qwen_label = label(RURI), label(QWEN)
+
+    def candidates():
+        for tweet_id, text in ruri_inputs.items():
+            ruri = TextInput(tweet_id, text, input_hash(ruri_label, text))
+            qwen_text = qwen_inputs[tweet_id]
+            qwen = TextInput(tweet_id, qwen_text, input_hash(qwen_label, qwen_text))
+            # 同じモデルで全文のハッシュが一致すれば、トークン化済みの入力も同じ。
+            needs_ruri = ruri.digest != stored_ruri.get(tweet_id)
+            needs_qwen = qwen.digest != stored_qwen.get(tweet_id)
+            if needs_ruri or needs_qwen:
+                yield ruri if needs_ruri else None, qwen if needs_qwen else None
+
+    tokenizer = None
+    work = candidates()
+    ruri_pending, qwen_pending = [], []
+    count = 0
+    while limit is None or count < limit:
+        size = 32 if limit is None else min(32, limit - count)
+        batch = list(islice(work, size))
+        if not batch:
+            break
+        raw = {ruri.tweet_id: ruri.text for ruri, _ in batch if ruri is not None}
+        if raw:
+            if tokenizer is None:
+                tokenizer = load_tokenizer(RURI)
+            truncated = truncate_tokens(tokenizer, raw, RURI_MAX_TOKENS)
+        for ruri, qwen in batch:
+            if ruri is not None:
+                text = truncated[ruri.tweet_id]
+                digest = input_hash(ruri_label, text)
+                ruri = TextInput(ruri.tweet_id, text, digest) if digest != stored_ruri.get(ruri.tweet_id) else None
+            if ruri is not None:
+                ruri_pending.append(ruri)
+            if qwen is not None:
+                qwen_pending.append(qwen)
+            if ruri is not None or qwen is not None:
+                count += 1
+    return TextWork(ruri_pending, qwen_pending, count)
+
+
+class TextResult(NamedTuple):
+    ruri: tuple[int, list[int]]
+    qwen: tuple[int, list[int]]
+    count: int
+
+
+def run_embed_text(conn: psycopg.Connection, *, limit: int | None = None) -> TextResult:
     def load_ruri_encoder():
-        acquire()
         import torch
 
         model = load_model(RURI)
@@ -334,21 +366,17 @@ def run_embed_text(
         return length_aware(model, ((512, 32), (2048, 4)), torch.OutOfMemoryError)
 
     def load_qwen_encoder():
-        acquire()
         import torch
 
         return length_aware(TextOnly(load_qwen()), ((512, 8),), torch.OutOfMemoryError)
 
     run_id = db.start_run(conn, "embed-text")
     try:
-        ruri_inputs, qwen_inputs = tweet_inputs(conn)
-        # 二つのモデルを同時に VRAM に載せないよう、一つずつ読み込んで解放する。
-        if ruri_inputs:
-            ruri_inputs = truncate_tokens(load_tokenizer(RURI), ruri_inputs, RURI_MAX_TOKENS)
-        ruri = embed_tweets(conn, "tweet_ruri", label(RURI), ruri_inputs, load_ruri_encoder)
+        work = pending_text(conn, limit)
+        ruri = write_text_embeddings(conn, "tweet_ruri", label(RURI), work.ruri, load_ruri_encoder, batch_size=32)
         if any(ruri):
             free_gpu()
-        qwen = embed_tweets(conn, "tweet_qwen", label(QWEN), qwen_inputs, load_qwen_encoder, batch_size=8)
+        qwen = write_text_embeddings(conn, "tweet_qwen", label(QWEN), work.qwen, load_qwen_encoder, batch_size=8)
         if any(qwen):
             free_gpu()
     except BaseException as e:
@@ -358,18 +386,17 @@ def run_embed_text(
     if ruri[1] or qwen[1]:
         error = f"out of GPU memory for {len(ruri[1])} tweets with ruri, {len(qwen[1])} with qwen"
     db.finish_run(conn, run_id, error=error)
-    return ruri, qwen
+    return TextResult(ruri, qwen, work.count)
 
 
-def run_embed_images(conn: psycopg.Connection, data_dir: Path, *, acquire: Callable[[], None] = lambda: None) -> int:
+def run_embed_images(conn: psycopg.Connection, data_dir: Path, *, limit: int | None = None) -> int:
     def load_encoder():
-        acquire()
         model = load_qwen()
-        return lambda paths: model.encode([shrink(p) for p in paths])
+        return lambda images: model.encode([shrink(image) for image in images])
 
     run_id = db.start_run(conn, "embed-images")
     try:
-        done = embed_images(conn, data_dir, label(QWEN), load_encoder)
+        done = embed_images(conn, data_dir, label(QWEN), load_encoder, limit=limit, prepare=read_image)
     except BaseException as e:
         db.finish_run(conn, run_id, error=f"{type(e).__name__}: {e}")
         raise
@@ -378,14 +405,13 @@ def run_embed_images(conn: psycopg.Connection, data_dir: Path, *, acquire: Calla
 
 
 class QueryModels:
-    def __init__(self, lock_path: str | None, idle_seconds: float):
+    def __init__(self, idle_seconds: float):
         if not isfinite(idle_seconds) or idle_seconds <= 0:
             raise ValueError("XSAVED_GPU_IDLE_SECONDS must be positive and finite")
-        self.lock_path = lock_path
         self.idle_seconds = idle_seconds
+        self.device = os.environ.get("XSAVED_DEVICE")
         self.models = {}
         self.vectors = OrderedDict()
-        self.handle = None
         self.mutex = Lock()
         self.generation = 0
         self.timer = None
@@ -402,8 +428,6 @@ class QueryModels:
             if key in self.vectors:
                 self.vectors.move_to_end(key)
                 return self.vectors[key]
-            if self.handle is None:
-                self.handle = hold_gpu_lock(self.lock_path)
             try:
                 if name not in self.models:
                     self.models[name] = loader()
@@ -425,9 +449,4 @@ class QueryModels:
             if generation != self.generation:
                 return
             self.models.clear()
-            try:
-                free_gpu()
-            finally:
-                if self.handle is not None:
-                    self.handle.close()
-                    self.handle = None
+            free_gpu(self.device)
