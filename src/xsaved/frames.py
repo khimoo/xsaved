@@ -15,6 +15,8 @@ MIN_SLOTS = 4
 MAX_SLOTS = 64
 # 粗い間隔から順に計算する。どの段階の位置も、次の細かい段階の位置に含まれる。
 STEPS = (8, 4, 2, 1)
+# 末尾近くのシークに失敗したとき、何秒前まで戻って読み直すか。2026-12 の実測では、失敗した 35 か所すべてが 2.34 秒前までに読めた。
+SEEK_BACK_SECONDS = 5
 
 
 class Video(Protocol):
@@ -52,6 +54,18 @@ def slot_time(duration: float, slots: int, slot: int) -> float:
     return (slot + 0.5) * duration / slots
 
 
+def read_frame_near(read: Callable[[int], Any | None], index: int, *, step: int, limit: int) -> Any | None:
+    """index のフレームを読み、読めなければ step ずつ前へずらして、limit フレーム前まで試す。
+
+    フレーム数が半端な fps の動画では、先頭から順に読めば全フレームを読めるのに、末尾近くへの
+    シークだけが失敗する。少し前のフレームなら読めるので、区間の中央より手前のフレームで代える。
+    """
+    for candidate in range(index, max(-1, index - limit - 1), -step):
+        if (frame := read(candidate)) is not None:
+            return frame
+    return None
+
+
 class OpenCvVideo:
     def __init__(self, path: Path):
         import cv2
@@ -63,14 +77,21 @@ class OpenCvVideo:
         self.duration = self.count / self.fps if opened else 0.0
 
     def frame(self, seconds: float):
-        import cv2
         from PIL import Image
 
         if not self.duration:
             return None
-        self.capture.set(cv2.CAP_PROP_POS_FRAMES, min(self.count - 1, int(seconds * self.fps)))
+        index = min(self.count - 1, int(seconds * self.fps))
+        bgr = read_frame_near(self.read_at, index, step=max(1, round(self.fps / 4)),
+                              limit=round(self.fps * SEEK_BACK_SECONDS))
+        return None if bgr is None else Image.fromarray(bgr)
+
+    def read_at(self, index: int):
+        import cv2
+
+        self.capture.set(cv2.CAP_PROP_POS_FRAMES, index)
         ok, bgr = self.capture.read()
-        return Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)) if ok else None
+        return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB) if ok else None
 
 
 def probe_videos(conn: psycopg.Connection, data_dir: Path, open_video: VideoOpener) -> int:

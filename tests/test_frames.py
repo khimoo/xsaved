@@ -1,6 +1,6 @@
 from xsaved.delete import delete
 from xsaved.embed import embed_images
-from xsaved.frames import run_frames, slot_count
+from xsaved.frames import read_frame_near, run_frames, slot_count
 from xsaved.ingest import ingest
 from xsaved.search import search, similar
 from xsaved.status import status_lines
@@ -58,6 +58,30 @@ def run(conn, data_dir, encode=lambda frames: [axis(0) for _ in frames], predict
 
 def test_slot_count_takes_one_frame_a_second_between_4_and_64_frames():
     assert [slot_count(d) for d in (0.0, 0.8, 4.0, 19.1, 64.9, 140.0)] == [0, 4, 4, 19, 64, 64]
+
+
+def test_a_frame_that_cannot_be_sought_is_read_a_little_earlier():
+    tried = []
+
+    def read(index):
+        tried.append(index)
+        return f"frame {index}" if index < 90 else None
+
+    assert read_frame_near(read, 100, step=5, limit=30) == "frame 85"
+    assert tried == [100, 95, 90, 85]
+
+
+def test_reading_a_frame_stops_at_the_limit_and_the_first_frame():
+    tried = []
+
+    def read(index):
+        tried.append(index)
+
+    assert read_frame_near(read, 100, step=5, limit=20) is None
+    assert tried == [100, 95, 90, 85, 80]
+    tried.clear()
+    assert read_frame_near(read, 7, step=5, limit=20) is None
+    assert tried == [7, 2]
 
 
 def test_frames_are_computed_coarse_step_first_and_newest_video_first(conn, data_dir, write_meta, write_media):
