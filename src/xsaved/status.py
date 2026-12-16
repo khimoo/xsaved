@@ -1,5 +1,11 @@
 import psycopg
 
+# embed.tweet_inputs と同じく、本文も OCR の文字もないツイートは埋め込まないので、残りに数えない。
+HAS_TEXT = (
+    " AND (coalesce(t.metadata->>'content', '') <> '' OR EXISTS (SELECT 1 FROM media m JOIN images i USING (sha256)"
+    " WHERE m.tweet_id = t.id AND m.kind = 'photo' AND i.ocr_text <> ''))"
+)
+
 COUNTS = {
     "liked": "SELECT count(*) FROM tweets WHERE liked",
     "bookmarked": "SELECT count(*) FROM tweets WHERE bookmarked",
@@ -9,9 +15,9 @@ COUNTS = {
     " WHERE (SELECT count(*) FROM media m WHERE m.tweet_id = t.id) < t.media_count",
     "images_without_ocr": "SELECT count(*) FROM images WHERE ocr_at IS NULL",
     "tweets_without_ruri": "SELECT count(*) FROM tweets t WHERE (liked OR bookmarked)"
-    " AND NOT EXISTS (SELECT 1 FROM tweet_ruri e WHERE e.tweet_id = t.id)",
+    " AND NOT EXISTS (SELECT 1 FROM tweet_ruri e WHERE e.tweet_id = t.id)" + HAS_TEXT,
     "tweets_without_qwen": "SELECT count(*) FROM tweets t WHERE (liked OR bookmarked)"
-    " AND NOT EXISTS (SELECT 1 FROM tweet_qwen e WHERE e.tweet_id = t.id)",
+    " AND NOT EXISTS (SELECT 1 FROM tweet_qwen e WHERE e.tweet_id = t.id)" + HAS_TEXT,
     "images_without_qwen": "SELECT count(*) FROM images i"
     " WHERE NOT EXISTS (SELECT 1 FROM image_qwen e WHERE e.sha256 = i.sha256)",
     "images_without_tags": "SELECT count(*) FROM images i"

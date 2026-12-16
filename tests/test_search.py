@@ -11,6 +11,7 @@ from xsaved.embed import (
 from xsaved.ingest import ingest
 from xsaved.ocr import run_ocr
 from xsaved.search import rrf, search, similar
+from xsaved.status import status_lines
 
 L, M, N, Q = (1_900_000_000_000_000_060 + i for i in range(4))
 
@@ -96,6 +97,20 @@ def test_tweets_without_a_vector_are_reported_and_retried(conn, data_dir, write_
 
     assert embed_tweets(conn, "tweet_ruri", "ruri", ruri, lambda: encode) == (3, [N])
     assert embed_tweets(conn, "tweet_ruri", "ruri", ruri, lambda: lambda texts: [axis(0, 768) for _ in texts]) == (1, [])
+
+
+def test_status_leaves_out_tweets_with_nothing_to_embed(conn, data_dir, write_meta, write_media):
+    write_meta("likes", L, content="本文", count=0)
+    write_meta("likes", M, content="", count=1)
+    write_meta("likes", Q, content="", count=1)
+    write_media(M, 1, b"blank")
+    write_media(Q, 1, b"text")
+    ingest(conn, data_dir)
+    run_ocr(conn, data_dir, lambda: lambda path: "読めた文字" if path.read_bytes() == b"text" else "", engine="fake")
+
+    lines = status_lines(conn)
+    assert "tweets_without_ruri: 2" in lines
+    assert "tweets_without_qwen: 2" in lines
 
 
 def test_same_image_is_embedded_once(conn, data_dir, write_meta, write_media):
